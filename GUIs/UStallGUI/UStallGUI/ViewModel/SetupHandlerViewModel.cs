@@ -955,6 +955,26 @@ namespace UStallGUI.ViewModel
                             break;
                         }
                     }
+
+                    // Keep Speed Limit slider in sync if the user edited MOT_PWM_MIN / MOT_PWM_MAX directly
+                    if (string.Equals(name, "MOT_PWM_MIN", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(name, "MOT_PWM_MAX", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var minRes = string.Equals(name, "MOT_PWM_MIN", StringComparison.OrdinalIgnoreCase)
+                            ? res
+                            : await can.GetParamAsync("MOT_PWM_MIN", 400);
+                        var maxRes = string.Equals(name, "MOT_PWM_MAX", StringComparison.OrdinalIgnoreCase)
+                            ? res
+                            : await can.GetParamAsync("MOT_PWM_MAX", 400);
+
+                        if (minRes.Ok && maxRes.Ok)
+                        {
+                            SyncSpeedLimitFromPixhawk(ComputeSpeedLimitPercent(minRes.Value, maxRes.Value));
+                        }
+                    }
+
+                    // Keep Thruster Config UI in sync if the user edited motor direction, ESC port, or axis gain params
+                    App.Instance?.ControlParamterHandlerViewModelGetter?.SyncParameterFromPixhawk(name, res.Value);
                 }
                 else
                 {

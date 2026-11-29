@@ -70,7 +70,8 @@ namespace UStallGUI.ViewModel
         public static FlightMode CurrentFlightMode = FlightMode.Stabilize;
 
         /// <summary>
-        /// Global max thruster speed limit (0..100%) applied to all outgoing thruster commands.
+        /// Cached global max thruster speed limit (0..100%) enforced on Pixhawk via MOT_PWM_MIN/MAX;
+        /// used by bench motor tests to preview effective PWM and deadband.
         /// </summary>
         public static int MaxThrusterSpeedPercent = 100;
 

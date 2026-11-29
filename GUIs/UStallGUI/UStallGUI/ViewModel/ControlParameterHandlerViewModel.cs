@@ -383,12 +383,62 @@ namespace UStallGUI.ViewModel
             }
         }
 
+        public void SyncParameterFromPixhawk(string name, float value)
+        {
+            if (string.IsNullOrEmpty(name))
+                return;
+
+            // MOT_1..6_DIRECTION
+            if (name.StartsWith("MOT_", StringComparison.OrdinalIgnoreCase) &&
+                name.EndsWith("_DIRECTION", StringComparison.OrdinalIgnoreCase) &&
+                name.Length == 15 &&
+                int.TryParse(name.AsSpan(4, 1), out int motNum) &&
+                motNum >= 1 && motNum <= 6)
+            {
+                Thrusters[motNum - 1].IsReversed = value < 0f;
+                return;
+            }
+
+            // SERVO1..6_FUNCTION (33..38 -> M1..M6)
+            if (name.StartsWith("SERVO", StringComparison.OrdinalIgnoreCase) &&
+                name.EndsWith("_FUNCTION", StringComparison.OrdinalIgnoreCase) &&
+                name.Length == 15 &&
+                int.TryParse(name.AsSpan(5, 1), out int portNum) &&
+                portNum >= 1 && portNum <= 6)
+            {
+                int fn = (int)Math.Round(value);
+                if (fn >= 33 && fn <= 38)
+                    Thrusters[fn - 33].SelectedPortIndex = portNum - 1;
+                return;
+            }
+
+            // SCR_USER1..6 (stored as gain + 1 in 1..101; 0 = unset -> 100%)
+            if (name.StartsWith("SCR_USER", StringComparison.OrdinalIgnoreCase) &&
+                name.Length == 9 &&
+                int.TryParse(name.AsSpan(8, 1), out int axisNum) &&
+                axisNum >= 1 && axisNum <= 6)
+            {
+                int raw = (int)Math.Round(value);
+                int gain = (raw >= 1 && raw <= 101) ? Math.Clamp(raw - 1, 0, 100) : 100;
+                switch (axisNum)
+                {
+                    case 1: GainForward = gain; break;
+                    case 2: GainLateral = gain; break;
+                    case 3: GainHeave = gain; break;
+                    case 4: GainYaw = gain; break;
+                    case 5: GainPitch = gain; break;
+                    case 6: GainRoll = gain; break;
+                }
+            }
+        }
+
         private void ResetDefaults()
         {
             for (int m = 0; m < 6; m++)
             {
                 Thrusters[m].SelectedPortIndex = m;
-                Thrusters[m].IsReversed = false;
+                // Match ROV/pixhawk/firmware/default.params (MOT_3_DIRECTION = -1, MOT_6_DIRECTION = -1)
+                Thrusters[m].IsReversed = (m == 2 || m == 5);
             }
             GainForward = 100;
             GainLateral = 100;
