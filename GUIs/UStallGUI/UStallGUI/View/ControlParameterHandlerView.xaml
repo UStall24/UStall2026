@@ -35,7 +35,7 @@
         </Style>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="5">
             <!-- Sync & Bench Test PWM Bar -->
             <GroupBox Header="Pixhawk Thruster Sync &amp; Bench Test" Margin="0,0,0,5">
@@ -57,11 +57,15 @@
                     <Button Grid.Row="0" Grid.Column="2" Content="Reset" Margin="2" Padding="8,0" Height="24"
                             Command="{Binding ResetDefaults_Command}" />
 
-                    <StackPanel Grid.Row="1" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="2,4,2,0" VerticalAlignment="Center">
-                        <TextBlock Text="Bench Test PWM (1100–1900 µs):" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,6,0" />
-                        <TextBox Width="56" Height="22" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                    <Grid Grid.Row="1" Grid.ColumnSpan="3" Margin="2,4,2,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Bench Test PWM (1100–1900 µs):" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,6,0" />
+                        <TextBox Grid.Column="1" Width="56" Height="22" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                  Background="Aquamarine" Text="{Binding TestThrust}" />
-                    </StackPanel>
+                    </Grid>
                 </Grid>
             </GroupBox>
 

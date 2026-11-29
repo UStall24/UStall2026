@@ -83,7 +83,7 @@
         </Style>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="5">
             <!-- Stream Controls & AHRS Health -->
             <GroupBox Header="AHRS IMU Stream" Margin="0,0,0,6">
@@ -119,19 +119,25 @@
                     <Border Style="{StaticResource MetricCardStyle}">
                         <StackPanel>
                             <TextBlock Text="ROLL" Style="{StaticResource MetricLabelStyle}" />
-                            <TextBlock Text="{Binding RollText}" Style="{StaticResource MetricValueStyle}" />
+                            <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                <TextBlock Text="{Binding RollText}" Style="{StaticResource MetricValueStyle}" />
+                            </Viewbox>
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource MetricCardStyle}">
                         <StackPanel>
                             <TextBlock Text="PITCH" Style="{StaticResource MetricLabelStyle}" />
-                            <TextBlock Text="{Binding PitchText}" Style="{StaticResource MetricValueStyle}" />
+                            <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                <TextBlock Text="{Binding PitchText}" Style="{StaticResource MetricValueStyle}" />
+                            </Viewbox>
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource MetricCardStyle}">
                         <StackPanel>
                             <TextBlock Text="YAW" Style="{StaticResource MetricLabelStyle}" />
-                            <TextBlock Text="{Binding YawText}" Style="{StaticResource MetricValueStyle}" />
+                            <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                <TextBlock Text="{Binding YawText}" Style="{StaticResource MetricValueStyle}" />
+                            </Viewbox>
                         </StackPanel>
                     </Border>
                 </UniformGrid>
@@ -143,19 +149,25 @@
                     <Border Style="{StaticResource MetricCardStyle}">
                         <StackPanel>
                             <TextBlock Text="GYRO X" Style="{StaticResource MetricLabelStyle}" />
-                            <TextBlock Text="{Binding GyroXText}" Style="{StaticResource MetricValueStyle}" FontSize="12" />
+                            <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                <TextBlock Text="{Binding GyroXText}" Style="{StaticResource MetricValueStyle}" FontSize="12" />
+                            </Viewbox>
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource MetricCardStyle}">
                         <StackPanel>
                             <TextBlock Text="GYRO Y" Style="{StaticResource MetricLabelStyle}" />
-                            <TextBlock Text="{Binding GyroYText}" Style="{StaticResource MetricValueStyle}" FontSize="12" />
+                            <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                <TextBlock Text="{Binding GyroYText}" Style="{StaticResource MetricValueStyle}" FontSize="12" />
+                            </Viewbox>
                         </StackPanel>
                     </Border>
                     <Border Style="{StaticResource MetricCardStyle}">
                         <StackPanel>
                             <TextBlock Text="GYRO Z" Style="{StaticResource MetricLabelStyle}" />
-                            <TextBlock Text="{Binding GyroZText}" Style="{StaticResource MetricValueStyle}" FontSize="12" />
+                            <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                <TextBlock Text="{Binding GyroZText}" Style="{StaticResource MetricValueStyle}" FontSize="12" />
+                            </Viewbox>
                         </StackPanel>
                     </Border>
                 </UniformGrid>
@@ -168,19 +180,25 @@
                         <Border Style="{StaticResource MetricCardStyle}">
                             <StackPanel>
                                 <TextBlock Text="ACCEL X" Style="{StaticResource MetricLabelStyle}" />
-                                <TextBlock Text="{Binding AccelXText}" Style="{StaticResource MetricValueStyle}" FontSize="12" />
+                                <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                    <TextBlock Text="{Binding AccelXText}" Style="{StaticResource MetricValueStyle}" FontSize="12" />
+                                </Viewbox>
                             </StackPanel>
                         </Border>
                         <Border Style="{StaticResource MetricCardStyle}">
                             <StackPanel>
                                 <TextBlock Text="ACCEL Y" Style="{StaticResource MetricLabelStyle}" />
-                                <TextBlock Text="{Binding AccelYText}" Style="{StaticResource MetricValueStyle}" FontSize="12" />
+                                <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                    <TextBlock Text="{Binding AccelYText}" Style="{StaticResource MetricValueStyle}" FontSize="12" />
+                                </Viewbox>
                             </StackPanel>
                         </Border>
                         <Border Style="{StaticResource MetricCardStyle}">
                             <StackPanel>
                                 <TextBlock Text="ACCEL Z" Style="{StaticResource MetricLabelStyle}" />
-                                <TextBlock Text="{Binding AccelZText}" Style="{StaticResource MetricValueStyle}" FontSize="12" />
+                                <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                    <TextBlock Text="{Binding AccelZText}" Style="{StaticResource MetricValueStyle}" FontSize="12" />
+                                </Viewbox>
                             </StackPanel>
                         </Border>
                     </UniformGrid>

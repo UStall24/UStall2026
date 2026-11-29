@@ -55,15 +55,14 @@
             <Setter Property="Margin" Value="2,0,4,0" />
         </Style>
     </UserControl.Resources>
-    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="5">
             <GroupBox Margin="0,0,0,5" Header="Pixhawk Setup">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="105" />
-                    <ColumnDefinition Width="105" />
-                    <ColumnDefinition />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -87,7 +86,7 @@
                 <Button Grid.Row="2" Grid.Column="2" Margin="5" Content="Disarm" Command="{Binding DisarmThrusters_Command}" />
 
                 <Label Grid.Row="3" Content="Control Input:" VerticalAlignment="Center" />
-                <ComboBox Grid.Row="3" Grid.Column="1" Margin="5" SelectedIndex="{Binding ControlType, Mode=TwoWay}">
+                <ComboBox Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Margin="5" SelectedIndex="{Binding ControlType, Mode=TwoWay}">
                     <ComboBoxItem Content="Off" Tag="0" />
                     <ComboBoxItem Content="Active" Tag="1" />
                 </ComboBox>
@@ -110,8 +109,7 @@
                 </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="150" />
-                    <ColumnDefinition />
+                    <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <Label Content="Flight Mode:" VerticalAlignment="Center"
                        ToolTip="MANUAL: Direct open-loop control (no attitude/depth hold). STABILIZE: Attitude hold. DEPTH_HOLD: Automatic depth + attitude hold." />

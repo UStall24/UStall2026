@@ -37,7 +37,7 @@ namespace UStallGUI.Model
                 Console.WriteLine($"Error loading config: {ex.Message}");
             }
 
-            return loadedValues;
+            return loadedValues ?? new T();
         }
 
         public static bool UpdateConfigurationFile<T>(T newConfig, string path) where T : class

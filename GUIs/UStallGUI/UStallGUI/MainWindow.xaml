@@ -16,10 +16,10 @@
     </Window.InputBindings>
     <Grid>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="3*" MinWidth="200" />
+            <ColumnDefinition Width="3*" MinWidth="420" />
             <ColumnDefinition Width="5" />
             <!-- Splitter column -->
-            <ColumnDefinition Width="*" MinWidth="200" />
+            <ColumnDefinition Width="*" MinWidth="280" />
         </Grid.ColumnDefinitions>
 
         <!-- Left content -->
@@ -36,7 +36,7 @@
                 <RowDefinition Height="3*" MinHeight="200" />
                 <RowDefinition Height="5" />
                 <!-- Vertical splitter -->
-                <RowDefinition Height="*" MinHeight="200" />
+                <RowDefinition Height="*" MinHeight="120" />
             </Grid.RowDefinitions>
 
             <!-- SetupHandlerView (top) -->
@@ -65,8 +65,8 @@
 
             <!-- Console (bottom) -->
             <GroupBox Grid.Row="2" Header="Console" Margin="3,0" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
-                <ScrollViewer Name="ConsoleScrollViewer" VerticalScrollBarVisibility="Auto">
-                    <TextBlock Text="{Binding ControlBoxConsoleText}" TextWrapping="Wrap" />
+                <ScrollViewer Name="ConsoleScrollViewer" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <TextBlock Text="{Binding ControlBoxConsoleText}" TextWrapping="Wrap" Margin="4" />
                 </ScrollViewer>
             </GroupBox>
         </Grid>

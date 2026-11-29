@@ -7,16 +7,12 @@
              mc:Ignorable="d"
              d:DesignHeight="800" d:DesignWidth="450" Background="White">
 
-    <Grid>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
-
-        <GroupBox Header="Setup Controller" Grid.Row="0" Margin="5">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="5">
+        <GroupBox Header="Setup Controller" Margin="0,0,0,5">
             <Grid>
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
@@ -25,10 +21,6 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
                     <Label Grid.Column="0" Content="Control Style:" VerticalAlignment="Center" />
@@ -37,15 +29,14 @@
                         <ComboBoxItem Content="Style 1" IsSelected="True" />
                         <ComboBoxItem Content="Style 2" />
                     </ComboBox>
-
-                    <Label Content="Enable Controller: " Grid.Column="2" VerticalAlignment="Center" />
-                    <CheckBox Grid.Column="3" IsChecked="{Binding SendControllerValues}" VerticalAlignment="Center" Margin="0,0,15,0" />
-
-                    <Label Content="Enable Keyboard: " Grid.Column="4" VerticalAlignment="Center" />
-                    <CheckBox Grid.Column="5" IsChecked="{Binding EnableKeyboardInput}" VerticalAlignment="Center" Margin="0,0,5,0" />
                 </Grid>
 
-                <Grid Grid.Row="1">
+                <UniformGrid Grid.Row="1" Columns="2" Margin="5,2">
+                    <CheckBox Content="Enable Controller" IsChecked="{Binding SendControllerValues}" VerticalAlignment="Center" Margin="0,2,8,2" />
+                    <CheckBox Content="Enable Keyboard" IsChecked="{Binding EnableKeyboardInput}" VerticalAlignment="Center" Margin="0,2" />
+                </UniformGrid>
+
+                <Grid Grid.Row="2">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition />
                         <ColumnDefinition />
@@ -56,14 +47,14 @@
             </Grid>
         </GroupBox>
 
-        <GroupBox Header="Input Values" Grid.Row="1" Margin="5">
+        <GroupBox Header="Input Values" Margin="0,0,0,5">
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition />
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition />
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -79,67 +70,67 @@
                 <Label Content="Left Joystick:" Grid.Column="0" Grid.Row="0" />
                 <Label Content="X:" Grid.Column="1" Grid.Row="0" />
                 <Label Content="{Binding CurrentControllerModel.LeftJoystickX, FallbackValue='---'}" Grid.Column="2" Grid.Row="0" HorizontalAlignment="Right" />
-                <Label Content="Y:" Grid.Column="3" Grid.Row="0" HorizontalAlignment="Right" Margin="20,0,0,0" />
+                <Label Content="Y:" Grid.Column="3" Grid.Row="0" HorizontalAlignment="Right" Margin="8,0,0,0" />
                 <Label Content="{Binding CurrentControllerModel.LeftJoystickY, FallbackValue='---'}" Grid.Column="4" Grid.Row="0" HorizontalAlignment="Right" />
 
                 <Label Content="Right Joystick:" Grid.Column="0" Grid.Row="1" />
                 <Label Content="X:" Grid.Column="1" Grid.Row="1" />
                 <Label Content="{Binding CurrentControllerModel.RightJoystickX, FallbackValue='---'}" Grid.Column="2" Grid.Row="1" HorizontalAlignment="Right" />
-                <Label Content="Y:" Grid.Column="3" Grid.Row="1" HorizontalAlignment="Right" Margin="20,0,0,0" />
+                <Label Content="Y:" Grid.Column="3" Grid.Row="1" HorizontalAlignment="Right" Margin="8,0,0,0" />
                 <Label Content="{Binding CurrentControllerModel.RightJoystickY, FallbackValue='---'}" Grid.Column="4" Grid.Row="1" HorizontalAlignment="Right" />
 
-                <Label Content="Backtriggers :" Grid.Column="0" Grid.Row="2" />
+                <Label Content="Backtriggers:" Grid.Column="0" Grid.Row="2" />
 
                 <Label Content="L1:" Grid.Column="1" Grid.Row="2" />
                 <Label Content="{Binding CurrentControllerModel.L1Trigger, FallbackValue='False'}" Grid.Column="2" Grid.Row="2" HorizontalAlignment="Right" />
-                <Label Content="R1:" Grid.Column="3" Grid.Row="2" HorizontalAlignment="Right" Margin="20,0,0,0" />
+                <Label Content="R1:" Grid.Column="3" Grid.Row="2" HorizontalAlignment="Right" Margin="8,0,0,0" />
                 <Label Content="{Binding CurrentControllerModel.R1Trigger, FallbackValue='False'}" Grid.Column="4" Grid.Row="2" HorizontalAlignment="Right" />
 
                 <Label Content="L2:" Grid.Column="1" Grid.Row="3" />
                 <Label Content="{Binding CurrentControllerModel.L2Trigger, FallbackValue='---'}" Grid.Column="2" Grid.Row="3" HorizontalAlignment="Right" />
-                <Label Content="R2:" Grid.Column="3" Grid.Row="3" HorizontalAlignment="Right" Margin="20,0,0,0" />
+                <Label Content="R2:" Grid.Column="3" Grid.Row="3" HorizontalAlignment="Right" Margin="8,0,0,0" />
                 <Label Content="{Binding CurrentControllerModel.R2Trigger, FallbackValue='---'}" Grid.Column="4" Grid.Row="3" HorizontalAlignment="Right" />
 
                 <Label Content="D-Pad:" Grid.Column="0" Grid.Row="4" />
                 <Label Content="Up:" Grid.Column="1" Grid.Row="4" />
                 <Label Content="{Binding CurrentControllerModel.DPadUp, FallbackValue='False'}" Grid.Column="2" Grid.Row="4" HorizontalAlignment="Right" />
-                <Label Content="Down:" Grid.Column="3" Grid.Row="4" HorizontalAlignment="Right" Margin="20,0,0,0" />
+                <Label Content="Down:" Grid.Column="3" Grid.Row="4" HorizontalAlignment="Right" Margin="8,0,0,0" />
                 <Label Content="{Binding CurrentControllerModel.DPadDown, FallbackValue='False'}" Grid.Column="4" Grid.Row="4" HorizontalAlignment="Right" />
 
                 <Label Content="D-Pad:" Grid.Column="0" Grid.Row="5" />
                 <Label Content="Left:" Grid.Column="1" Grid.Row="5" />
                 <Label Content="{Binding CurrentControllerModel.DPadLeft, FallbackValue='False'}" Grid.Column="2" Grid.Row="5" HorizontalAlignment="Right" />
-                <Label Content="Right:" Grid.Column="3" Grid.Row="5" HorizontalAlignment="Right" Margin="20,0,0,0" />
+                <Label Content="Right:" Grid.Column="3" Grid.Row="5" HorizontalAlignment="Right" Margin="8,0,0,0" />
                 <Label Content="{Binding CurrentControllerModel.DPadRight, FallbackValue='False'}" Grid.Column="4" Grid.Row="5" HorizontalAlignment="Right" />
 
                 <Label Content="Buttons:" Grid.Column="0" Grid.Row="6" />
                 <Label Content="A:" Grid.Column="1" Grid.Row="6" />
                 <Label Content="{Binding CurrentControllerModel.ButtonA, FallbackValue='False'}" Grid.Column="2" Grid.Row="6" HorizontalAlignment="Right" />
-                <Label Content="B:" Grid.Column="3" Grid.Row="6" HorizontalAlignment="Right" Margin="20,0,0,0" />
+                <Label Content="B:" Grid.Column="3" Grid.Row="6" HorizontalAlignment="Right" Margin="8,0,0,0" />
                 <Label Content="{Binding CurrentControllerModel.ButtonB, FallbackValue='False'}" Grid.Column="4" Grid.Row="6" HorizontalAlignment="Right" />
 
                 <Label Content="Buttons:" Grid.Column="0" Grid.Row="7" />
                 <Label Content="X:" Grid.Column="1" Grid.Row="7" />
                 <Label Content="{Binding CurrentControllerModel.ButtonX, FallbackValue='False'}" Grid.Column="2" Grid.Row="7" HorizontalAlignment="Right" />
-                <Label Content="Y:" Grid.Column="3" Grid.Row="7" HorizontalAlignment="Right" Margin="20,0,0,0" />
+                <Label Content="Y:" Grid.Column="3" Grid.Row="7" HorizontalAlignment="Right" Margin="8,0,0,0" />
                 <Label Content="{Binding CurrentControllerModel.ButtonY, FallbackValue='False'}" Grid.Column="4" Grid.Row="7" HorizontalAlignment="Right" />
             </Grid>
         </GroupBox>
 
-        <GroupBox Grid.Row="2" Header="Controller Mapping" Margin="5">
+        <GroupBox Header="Controller Mapping" Margin="0">
             <ItemsControl ItemsSource="{Binding ControllerMappings}">
                 <ItemsControl.ItemTemplate>
                     <DataTemplate>
                         <Grid Margin="2">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition />
-                                <ColumnDefinition Width="200" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="1.3*" />
                             </Grid.ColumnDefinitions>
 
                             <Label Content="{Binding Name}" VerticalAlignment="Center" />
 
                             <ComboBox Grid.Column="1"
-                                      Margin="5"
+                                      Margin="4"
                                       ItemsSource="{Binding DataContext.MappingOptions, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                       SelectedIndex="{Binding SelectedIndex, Mode=TwoWay}" />
                         </Grid>
@@ -147,5 +138,6 @@
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
         </GroupBox>
-    </Grid>
+    </StackPanel>
+    </ScrollViewer>
 </UserControl>

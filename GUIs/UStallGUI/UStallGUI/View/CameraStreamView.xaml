@@ -71,32 +71,19 @@
                 <Image Source="{Binding CameraFrame1}"
                Stretch="Uniform"
                HorizontalAlignment="Stretch"
-               VerticalAlignment="Stretch"
-               RenderTransformOrigin="0.5,0.5">
-
-                    <Image.RenderTransform>
+               VerticalAlignment="Stretch">
+                    <Image.LayoutTransform>
                         <RotateTransform Angle="{Binding Rotation1}" />
-                    </Image.RenderTransform>
+                    </Image.LayoutTransform>
                 </Image>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,5,5">
-                    <Button ToolTip="Connect Camera 1" Width="40" Height="40" Margin="0,0,8,0" Visibility="Hidden"
-                            Command="{Binding ConnectCamera1Command}">
-                        <materialDesign:PackIcon Kind="Plug" Width="24" Height="24" />
-                    </Button>
-                    <ToggleButton ToolTip="Toggle Light 1" Width="40" Height="40" Visibility="Hidden"
-                                  IsChecked="{Binding IsLight1On, Mode=TwoWay}">
-                        <materialDesign:PackIcon Kind="Lightbulb" Width="24" Height="24"
-                            Foreground="{Binding IsLight1On, Converter={StaticResource BoolToBrushConverter}}" />
-                    </ToggleButton>
-                </StackPanel>
                 <Button ToolTip="Turn Camera"
                         Width="20"
                         Height="20"
-                        Margin="0,0,8,8"
+                        Margin="0,4,4,0"
                         HorizontalAlignment="Right"
                         VerticalAlignment="Top"
                         Command="{Binding TurnCamera1Command}">
-                    <materialDesign:PackIcon Kind="redo"
+                    <materialDesign:PackIcon Kind="Redo"
                              Width="12"
                              Height="12" />
                 </Button>
@@ -114,34 +101,21 @@
                 <Image Source="{Binding CameraFrame2}"
                Stretch="Uniform"
                HorizontalAlignment="Stretch"
-               VerticalAlignment="Stretch"
-               RenderTransformOrigin="0.5,0.5">
-                    <Image.RenderTransform>
+               VerticalAlignment="Stretch">
+                    <Image.LayoutTransform>
                         <RotateTransform Angle="{Binding Rotation2}" />
-                    </Image.RenderTransform>
+                    </Image.LayoutTransform>
                 </Image>
-
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,5,5">
-                    <Button ToolTip="Connect Camera 1" Width="40" Height="40" Margin="0,0,8,0" Visibility="Hidden"
-            Command="{Binding ConnectCamera2Command}">
-                        <materialDesign:PackIcon Kind="Plug" Width="24" Height="24" />
-                    </Button>
-                    <ToggleButton ToolTip="Toggle Light 1" Width="40" Height="40" Visibility="Hidden"
-                  IsChecked="{Binding IsLight1On, Mode=TwoWay}">
-                        <materialDesign:PackIcon Kind="Lightbulb" Width="24" Height="24"
-            Foreground="{Binding IsLight1On, Converter={StaticResource BoolToBrushConverter}}" />
-                    </ToggleButton>
-                </StackPanel>
                 <Button ToolTip="Turn Camera"
-        Width="20"
-        Height="20"
-        Margin="0,0,8,8"
-        HorizontalAlignment="Right"
-        VerticalAlignment="Top"
-        Command="{Binding TurnCamera2Command}">
-                    <materialDesign:PackIcon Kind="redo"
-             Width="12"
-             Height="12" />
+                        Width="20"
+                        Height="20"
+                        Margin="0,4,4,0"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Top"
+                        Command="{Binding TurnCamera2Command}">
+                    <materialDesign:PackIcon Kind="Redo"
+                             Width="12"
+                             Height="12" />
                 </Button>
             </Grid>
         </GroupBox>
@@ -152,33 +126,21 @@
                 <Image Source="{Binding CameraFrame3}"
                        Stretch="Uniform"
                        HorizontalAlignment="Stretch"
-                       VerticalAlignment="Stretch"
-                       RenderTransformOrigin="0.5,0.5">
-                    <Image.RenderTransform>
+                       VerticalAlignment="Stretch">
+                    <Image.LayoutTransform>
                         <RotateTransform Angle="{Binding Rotation3}" />
-                    </Image.RenderTransform>
+                    </Image.LayoutTransform>
                 </Image>
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,5,5">
-                    <Button ToolTip="Connect Camera 3" Width="40" Height="40" Margin="0,0,8,0" Visibility="Hidden"
-                            Command="{Binding ConnectCamera3Command}">
-                        <materialDesign:PackIcon Kind="Plug" Width="24" Height="24" />
-                    </Button>
-                    <ToggleButton ToolTip="Toggle Light 3" Width="40" Height="40" Visibility="Hidden"
-                                  IsChecked="{Binding IsLight3On, Mode=TwoWay}">
-                        <materialDesign:PackIcon Kind="Lightbulb" Width="24" Height="24"
-                            Foreground="{Binding IsLight3On, Converter={StaticResource BoolToBrushConverter}}" />
-                    </ToggleButton>
-                </StackPanel>
                 <Button ToolTip="Turn Camera"
-        Width="20"
-        Height="20"
-        Margin="0,0,8,8"
-        HorizontalAlignment="Right"
-        VerticalAlignment="Top"
-        Command="{Binding TurnCamera3Command}">
-                    <materialDesign:PackIcon Kind="redo"
-             Width="12"
-             Height="12" />
+                        Width="20"
+                        Height="20"
+                        Margin="0,4,4,0"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Top"
+                        Command="{Binding TurnCamera3Command}">
+                    <materialDesign:PackIcon Kind="Redo"
+                             Width="12"
+                             Height="12" />
                 </Button>
             </Grid>
         </GroupBox>
@@ -200,35 +162,41 @@
                         </Grid.ColumnDefinitions>
 
                         <!-- Connect All Cameras -->
-                        <Button Grid.Column="0" ToolTip="Connect All Cameras" Height="36" Margin="0,0,3,0"
+                        <Button Grid.Column="0" ToolTip="Connect All Cameras" Height="36" Margin="0,0,3,0" Padding="4,0"
                                 HorizontalAlignment="Stretch"
                                 Command="{Binding ConnectAllCamerasCommand}">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
-                                <materialDesign:PackIcon Kind="Plug" Width="18" Height="18" Margin="0,0,5,0" />
-                                <TextBlock Text="Connect" VerticalAlignment="Center" FontSize="12" />
-                            </StackPanel>
+                            <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                    <materialDesign:PackIcon Kind="Plug" Width="18" Height="18" Margin="0,0,4,0" />
+                                    <TextBlock Text="Connect" VerticalAlignment="Center" FontSize="12" />
+                                </StackPanel>
+                            </Viewbox>
                         </Button>
 
                         <!-- Toggle All Lights -->
-                        <ToggleButton Grid.Column="1" ToolTip="Toggle All Lights" Height="36" Margin="3,0,3,0"
+                        <ToggleButton Grid.Column="1" ToolTip="Toggle All Lights" Height="36" Margin="3,0,3,0" Padding="4,0"
                                       HorizontalAlignment="Stretch" IsEnabled="False"
                                       IsChecked="{Binding AreAllLightsOn, Mode=TwoWay}"
                                       Command="{Binding ToggleAllLightsCommand}">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
-                                <materialDesign:PackIcon Kind="LightbulbGroup" Width="18" Height="18" Margin="0,0,5,0"
-                                    Foreground="{Binding AreAllLightsOn, Converter={StaticResource BoolToBrushConverter}}" />
-                                <TextBlock Text="Lights" VerticalAlignment="Center" FontSize="12" />
-                            </StackPanel>
+                            <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                    <materialDesign:PackIcon Kind="LightbulbGroup" Width="18" Height="18" Margin="0,0,4,0"
+                                        Foreground="{Binding AreAllLightsOn, Converter={StaticResource BoolToBrushConverter}}" />
+                                    <TextBlock Text="Lights" VerticalAlignment="Center" FontSize="12" />
+                                </StackPanel>
+                            </Viewbox>
                         </ToggleButton>
 
                         <!-- Screenshot All Cameras -->
-                        <Button Grid.Column="2" ToolTip="Screenshot All Cameras" Height="36" Margin="3,0,0,0"
+                        <Button Grid.Column="2" ToolTip="Screenshot All Cameras" Height="36" Margin="3,0,0,0" Padding="4,0"
                                 HorizontalAlignment="Stretch"
                                 Command="{Binding TakeAllCamerasScreenshotCommand}">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
-                                <materialDesign:PackIcon Kind="Camera" Width="18" Height="18" Margin="0,0,5,0" />
-                                <TextBlock Text="Screenshot" VerticalAlignment="Center" FontSize="12" />
-                            </StackPanel>
+                            <Viewbox Stretch="Uniform" StretchDirection="DownOnly">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                    <materialDesign:PackIcon Kind="Camera" Width="18" Height="18" Margin="0,0,4,0" />
+                                    <TextBlock Text="Screenshot" VerticalAlignment="Center" FontSize="12" />
+                                </StackPanel>
+                            </Viewbox>
                         </Button>
                     </Grid>
                 </GroupBox>
@@ -288,26 +256,31 @@
                         </Button>
 
                         <!-- Auto-Record ToggleButton -->
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center"
-                                    Margin="3,0,3,0" ToolTip="Auto-Record when video stream arrives">
-                            <TextBlock Text="Auto-Rec:" VerticalAlignment="Center" Margin="0,0,6,0"
-                                       FontSize="12" FontWeight="SemiBold" Foreground="#555" />
-                            <ToggleButton Style="{StaticResource CustomSwitchStyle}"
-                                          Width="36" Height="18"
-                                          IsChecked="{Binding IsAutoRecordEnabled, Mode=TwoWay}"
-                                          VerticalAlignment="Center" />
-                        </StackPanel>
+                        <Viewbox Grid.Column="1" Stretch="Uniform" StretchDirection="DownOnly"
+                                 VerticalAlignment="Center" HorizontalAlignment="Center" Margin="3,0,3,0">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                        ToolTip="Auto-Record when video stream arrives">
+                                <TextBlock Text="Auto-Rec:" VerticalAlignment="Center" Margin="0,0,5,0"
+                                           FontSize="12" FontWeight="SemiBold" Foreground="#555" />
+                                <ToggleButton Style="{StaticResource CustomSwitchStyle}"
+                                              Width="36" Height="18"
+                                              IsChecked="{Binding IsAutoRecordEnabled, Mode=TwoWay}"
+                                              VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Viewbox>
 
                         <!-- Clip Length Input -->
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center"
-                                    Margin="3,0,0,0">
-                            <TextBlock Text="Clip (min):" VerticalAlignment="Center" Margin="0,0,6,0"
-                                       FontSize="12" FontWeight="SemiBold" Foreground="#555" />
-                            <TextBox Width="40" Height="26" Padding="2"
-                                     VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
-                                     ToolTip="Length of each split video clip in minutes"
-                                     Text="{Binding ClipDurationMinutes, UpdateSourceTrigger=PropertyChanged}" />
-                        </StackPanel>
+                        <Viewbox Grid.Column="2" Stretch="Uniform" StretchDirection="DownOnly"
+                                 VerticalAlignment="Center" HorizontalAlignment="Center" Margin="3,0,0,0">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                <TextBlock Text="Clip (min):" VerticalAlignment="Center" Margin="0,0,5,0"
+                                           FontSize="12" FontWeight="SemiBold" Foreground="#555" />
+                                <TextBox Width="40" Height="26" Padding="2"
+                                         VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
+                                         ToolTip="Length of each split video clip in minutes"
+                                         Text="{Binding ClipDurationMinutes, UpdateSourceTrigger=LostFocus}" />
+                            </StackPanel>
+                        </Viewbox>
                     </Grid>
                 </GroupBox>
 

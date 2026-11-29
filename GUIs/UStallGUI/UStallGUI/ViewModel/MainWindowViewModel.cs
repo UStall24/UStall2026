@@ -135,8 +135,17 @@ namespace UStallGUI.ViewModel
             if (string.IsNullOrWhiteSpace(message))
                 return;
 
-            controlBoxLog.Add(message.Trim());
-            ControlBoxConsoleText = controlBoxLog.CurrentText;
+            string updatedText = controlBoxLog.Add(message.Trim());
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher != null && !dispatcher.CheckAccess())
+            {
+                if (!dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+                    dispatcher.BeginInvoke(new Action(() => ControlBoxConsoleText = updatedText));
+            }
+            else
+            {
+                ControlBoxConsoleText = updatedText;
+            }
         }
 
         #endregion Logging

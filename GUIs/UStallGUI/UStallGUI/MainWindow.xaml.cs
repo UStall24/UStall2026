@@ -19,7 +19,16 @@ namespace UStallGUI
             ConfigLoader.CurrentConfig = ConfigLoader.LoadConfigGUI();
 
             InitializeComponent();
-            DataContext = new MainWindowViewModel();
+            var mainVm = App.Instance.MainWindowViewModelGetter;
+            DataContext = mainVm;
+
+            mainVm.PropertyChanged += (s, e) =>
+            {
+                if (e.PropertyName == nameof(MainWindowViewModel.ControlBoxConsoleText))
+                {
+                    ConsoleScrollViewer.ScrollToEnd();
+                }
+            };
 
             this.Closing += (s, e) =>
             {
@@ -62,13 +71,15 @@ namespace UStallGUI
 
         private void PositionWindowInRightHalf()
         {
-            double screenWidth = SystemParameters.FullPrimaryScreenWidth;
-            double screenHeight = SystemParameters.FullPrimaryScreenHeight;
+            Rect workArea = SystemParameters.WorkArea;
 
-            this.Left = screenWidth / 2;
-            this.Top = 0;
-            this.Width = screenWidth / 2;
-            this.Height = screenHeight;
+            double targetWidth = Math.Max(this.MinWidth, Math.Min(workArea.Width, workArea.Width / 2));
+            double targetHeight = Math.Max(this.MinHeight, workArea.Height);
+
+            this.Width = Math.Min(targetWidth, workArea.Width);
+            this.Height = Math.Min(targetHeight, workArea.Height);
+            this.Left = Math.Max(workArea.Left, workArea.Right - this.Width);
+            this.Top = workArea.Top;
         }
 
         // Import to attach console if needed
