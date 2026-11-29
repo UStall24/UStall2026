@@ -181,6 +181,37 @@ class TestBench:
         if actual != expected:
             raise AssertionError(f"{message} (Expected: {expected}, Actual: {actual})")
 
+    def param_get(self, name, seq=0, dev="dev1"):
+        import struct
+        raw = name.encode("ascii")
+        seq = seq & 0x0F
+        for idx, offset in enumerate(range(0, len(raw), 7)):
+            chunk = list(raw[offset:offset + 7])
+            self.harness.push_can_rx(dev, 120, [(seq << 4) | idx] + chunk)
+        self.harness.push_can_rx(dev, 120, [(seq << 4) | 3, len(raw)])
+        self.harness.step_update()
+        resp = self.harness.pop_can_tx(dev)
+        self.assert_true(resp is not None and resp["id"] == 121 and len(resp["data"]) == 6,
+                         f"Expected 6-byte TX_PARAM (121) reply for GET {name}")
+        val = struct.unpack("<f", bytes(resp["data"][2:6]))[0]
+        return resp["data"][0], resp["data"][1], val
+
+    def param_set(self, name, value, save=1, seq=0, dev="dev1"):
+        import struct
+        raw = name.encode("ascii")
+        seq = seq & 0x0F
+        for idx, offset in enumerate(range(0, len(raw), 7)):
+            chunk = list(raw[offset:offset + 7])
+            self.harness.push_can_rx(dev, 120, [(seq << 4) | idx] + chunk)
+        exec_payload = [(seq << 4) | 3, len(raw), 1 if save else 0] + list(struct.pack("<f", value))
+        self.harness.push_can_rx(dev, 120, exec_payload)
+        self.harness.step_update()
+        resp = self.harness.pop_can_tx(dev)
+        self.assert_true(resp is not None and resp["id"] == 121 and len(resp["data"]) == 6,
+                         f"Expected 6-byte TX_PARAM (121) reply for SET {name}")
+        val = struct.unpack("<f", bytes(resp["data"][2:6]))[0]
+        return resp["data"][0], resp["data"][1], val
+
     def run_test(self, test_name, test_fn):
         self.setup()
         sys.stdout.write(f"  [RUN]  {test_name} ... ")
@@ -626,21 +657,21 @@ class TestBench:
         self.assert_equal(self.harness.get_rc_override(3), 0, "RC overrides must be released (0 us) upon disarm")
 
     def test_26_arm_with_requested_mode_and_speed_limit(self):
-        # Set global speed limit to 50% (ID 120 -> 121) and verify MOT_PWM_MIN / MOT_PWM_MAX persistence
-        self.harness.push_can_rx("dev1", 120, [50])
-        self.harness.step_update()
-        resp = self.harness.pop_can_tx("dev1")
-        self.assert_true(resp is not None, "Expected TX_SET_SPEED_LIMIT response")
-        self.assert_equal(resp["id"], 121, "Response ID must be TX_SET_SPEED_LIMIT (121)")
-        self.assert_equal(resp["data"], [50], "Speed limit echo must be [50]")
-        self.assert_equal(int(self.harness.eval_return_number("param:get('MOT_PWM_MIN')")), 1300, "MOT_PWM_MIN must be saved to 1300")
-        self.assert_equal(int(self.harness.eval_return_number("param:get('MOT_PWM_MAX')")), 1700, "MOT_PWM_MAX must be saved to 1700")
+        # Set global speed limit to 50% via unified param writes (MOT_PWM_MIN=1300, MOT_PWM_MAX=1700)
+        seq, st, val = self.param_set("MOT_PWM_MIN", 1300, save=1, seq=1)
+        self.assert_equal(seq, 1)
+        self.assert_equal(st, 1, "MOT_PWM_MIN SET must return OK (1)")
+        self.assert_equal(int(round(val)), 1300, "MOT_PWM_MIN must be saved to 1300")
+        seq, st, val = self.param_set("MOT_PWM_MAX", 1700, save=1, seq=2)
+        self.assert_equal(seq, 2)
+        self.assert_equal(st, 1, "MOT_PWM_MAX SET must return OK (1)")
+        self.assert_equal(int(round(val)), 1700, "MOT_PWM_MAX must be saved to 1700")
 
-        # Empty GET on ID 120 must return current 50%
-        self.harness.push_can_rx("dev1", 120, [])
-        self.harness.step_update()
-        resp_get = self.harness.pop_can_tx("dev1")
-        self.assert_true(resp_get is not None and resp_get["id"] == 121 and resp_get["data"] == [50], "GET ID 120 must return [50]")
+        # GET MOT_PWM_MAX must return 1700
+        seq, st, val = self.param_get("MOT_PWM_MAX", seq=3)
+        self.assert_equal(seq, 3)
+        self.assert_equal(st, 1)
+        self.assert_equal(int(round(val)), 1700, "GET MOT_PWM_MAX must return 1700")
 
         # Bench motor test (ID 170) must also be scaled by global 50% speed limit (255 -> 1900 raw -> 1700 scaled)
         self.harness.push_can_rx("dev1", 170, [255, 128, 128, 128, 128, 128, 50])
@@ -664,10 +695,8 @@ class TestBench:
         self.assert_equal(self.harness.get_rc_override(6), 1100, "RC6 (Lateral) stays full range (global cap via MOT_PWM_MIN)")
 
         # Set speed limit to 0% -> MOT_PWM_MIN=1499, MOT_PWM_MAX=1501 (valid min < max) & full stick stays neutral (1500 us)
-        self.harness.push_can_rx("dev1", 120, [0])
-        self.harness.step_update()
-        self.assert_equal(int(self.harness.eval_return_number("param:get('MOT_PWM_MIN')")), 1499, "MOT_PWM_MIN at 0% must be 1499")
-        self.assert_equal(int(self.harness.eval_return_number("param:get('MOT_PWM_MAX')")), 1501, "MOT_PWM_MAX at 0% must be 1501")
+        self.param_set("MOT_PWM_MIN", 1499, save=1, seq=4)
+        self.param_set("MOT_PWM_MAX", 1501, save=1, seq=5)
         self.harness.push_can_rx("dev1", 90, [255, 0, 127, 127, 127, 127])
         self.harness.step_update()
         self.assert_equal(self.harness.get_rc_override(5), 1500, "RC5 at 0% limit must be 1500 us")
@@ -678,10 +707,9 @@ class TestBench:
         self.harness.eval("dofile([[" + CAN_BRIDGE_LUA_PATH.replace("\\", "/") + "]])")
         self.harness.step_update()
         self.harness.clear_tx_queues()
-        self.harness.push_can_rx("dev1", 120, [])
+        self.harness.push_can_rx("dev1", 170, [255, 128, 128, 128, 128, 128, 50])
         self.harness.step_update()
-        resp_boot = self.harness.pop_can_tx("dev1")
-        self.assert_true(resp_boot is not None and resp_boot["id"] == 121 and resp_boot["data"] == [50], "Reboot must reload 50% from MOT_PWM_MAX=1700")
+        self.assert_equal(self.harness.get_srv_output(0), 1700, "Reboot must reload 50% speed limit from MOT_PWM_MAX=1700")
 
     def test_27_emergency_disarm_cancels_active_motor_test(self):
         # Start a 1000 ms motor test on Motor 1
@@ -725,8 +753,8 @@ class TestBench:
         self.assert_equal(self.harness.get_mode(), 2, "Must restore prior mode (ALT_HOLD) on output failure")
 
     def test_29_empty_update_cycle_ignores_stale_buffer(self):
-        # Send speed limit 50 (populates rx_data[1] = 50)
-        self.harness.push_can_rx("dev1", 120, [50])
+        # Send health probe with [50] (populates rx_data[1] = 50)
+        self.harness.push_can_rx("dev1", 40, [50])
         self.harness.step_update()
         self.harness.clear_tx_queues()
 
@@ -775,23 +803,24 @@ class TestBench:
         self.assert_equal(self.harness.pop_can_tx("dev1"), None, "Must not emit stale ID 171 after external disarm")
 
     def test_32_motor_config_directions_and_port_mapping(self):
-        # 1. GET default motor config (ID 130 empty -> ID 131 [0, 1, 2, 3, 4, 5, 6])
-        self.harness.push_can_rx("dev1", 130, [])
-        self.harness.step_update()
-        resp = self.harness.pop_can_tx("dev1")
-        self.assert_true(resp is not None and resp["id"] == 131, "Expected TX_MOTOR_CONFIG (131)")
-        self.assert_equal(resp["data"], [0, 1, 2, 3, 4, 5, 6], "Default motor config must be normal dir, ports 1..6")
+        # 1. GET default motor direction & servo function via unified param protocol
+        _, st, val = self.param_get("MOT_1_DIRECTION", seq=1)
+        self.assert_equal(st, 1)
+        self.assert_equal(int(round(val)), 1, "Default MOT_1_DIRECTION must be +1")
+        _, st, val = self.param_get("SERVO1_FUNCTION", seq=2)
+        self.assert_equal(st, 1)
+        self.assert_equal(int(round(val)), 33, "Default SERVO1_FUNCTION must be 33 (k_motor1)")
 
-        # 2. SET: Reverse M1 (bit 0 = 1) and M4 (bit 3 = 8) => dir_mask = 9, swap ports of M1 and M2 => [9, 2, 1, 3, 4, 5, 6]
-        self.harness.push_can_rx("dev1", 130, [9, 2, 1, 3, 4, 5, 6])
-        self.harness.step_update()
-        resp = self.harness.pop_can_tx("dev1")
-        self.assert_equal(resp["data"], [9, 2, 1, 3, 4, 5, 6], "Updated motor config must echo back")
-        self.assert_equal(int(self.harness.eval_return_number("param:get('MOT_1_DIRECTION')")), -1, "MOT_1_DIRECTION must be -1")
-        self.assert_equal(int(self.harness.eval_return_number("param:get('MOT_2_DIRECTION')")), 1, "MOT_2_DIRECTION must be +1")
-        self.assert_equal(int(self.harness.eval_return_number("param:get('MOT_4_DIRECTION')")), -1, "MOT_4_DIRECTION must be -1")
-        self.assert_equal(int(self.harness.eval_return_number("param:get('SERVO2_FUNCTION')")), 33, "SERVO2 must be k_motor1 (33)")
-        self.assert_equal(int(self.harness.eval_return_number("param:get('SERVO1_FUNCTION')")), 34, "SERVO1 must be k_motor2 (34)")
+        # 2. SET: Reverse M1 & M4, swap ports of M1 and M2 (SERVO2=33, SERVO1=34)
+        _, st, val = self.param_set("MOT_1_DIRECTION", -1, save=1, seq=3)
+        self.assert_equal(st, 1)
+        self.assert_equal(int(round(val)), -1)
+        _, st, val = self.param_set("MOT_4_DIRECTION", -1, save=1, seq=4)
+        self.assert_equal(st, 1)
+        _, st, val = self.param_set("SERVO2_FUNCTION", 33, save=1, seq=5)
+        self.assert_equal(st, 1)
+        _, st, val = self.param_set("SERVO1_FUNCTION", 34, save=1, seq=6)
+        self.assert_equal(st, 1)
 
         # 3. Verify direct motor test for M1 now drives physical servo channel 1 (0-indexed SERVO2)
         #    AND respects MOT_1_DIRECTION = -1 (1560 us inverted around 1500 -> 1440 us)!
@@ -800,44 +829,33 @@ class TestBench:
         self.assert_true(abs(self.harness.get_srv_output(1) - 1440) <= 5, "M1 test must route to remapped SERVO2 (chan 1) and invert for MOT_1_DIRECTION=-1")
         self.assert_equal(self.harness.get_srv_output(0), 1500, "SERVO1 (now M2) must remain neutral 1500 us")
 
-        # 4. Reject invalid duplicate port mapping [0, 1, 1, 3, 4, 5, 6] -> must keep previous valid config
         self.harness.advance_time(600)
         self.harness.step_update()
         self.harness.clear_tx_queues()
-        self.harness.push_can_rx("dev1", 130, [0, 1, 1, 3, 4, 5, 6])
-        self.harness.step_update()
-        resp = self.harness.pop_can_tx("dev1")
-        self.assert_equal(resp["data"], [9, 2, 1, 3, 4, 5, 6], "Duplicate port assignment must be rejected")
 
-        # 5. Reject motor config changes while armed -> must keep previous config and echo it back
+        # 4. Reject motor direction & servo function changes while armed (status=4 DISARM_REQUIRED)
         self.harness.push_can_rx("dev1", 60, [0])
         self.harness.step_update()
         self.harness.clear_tx_queues()
-        self.harness.push_can_rx("dev1", 130, [0, 1, 2, 3, 4, 5, 6])
-        self.harness.step_update()
-        resp = self.harness.pop_can_tx("dev1")
-        self.assert_equal(resp["data"], [9, 2, 1, 3, 4, 5, 6], "Motor config write must be rejected while armed")
-        self.assert_equal(int(self.harness.eval_return_number("param:get('MOT_1_DIRECTION')")), -1, "MOT_1_DIRECTION must remain unchanged while armed")
+        _, st_dir, val_dir = self.param_set("MOT_1_DIRECTION", 1, save=1, seq=7)
+        self.assert_equal(st_dir, 4, "MOT_1_DIRECTION write while armed must return DISARM_REQUIRED (4)")
+        self.assert_equal(int(round(val_dir)), -1, "MOT_1_DIRECTION must remain -1 while armed")
+        _, st_srv, val_srv = self.param_set("SERVO1_FUNCTION", 33, save=1, seq=8)
+        self.assert_equal(st_srv, 4, "SERVO1_FUNCTION write while armed must return DISARM_REQUIRED (4)")
+        self.assert_equal(int(round(val_srv)), 34, "SERVO1_FUNCTION must remain 34 while armed")
 
     def test_33_per_axis_gains_get_set_and_scaling(self):
-        # 1. GET default axis gains (ID 140 empty -> ID 141 [100, 100, 100, 100, 100, 100])
-        self.harness.push_can_rx("dev1", 140, [])
-        self.harness.step_update()
-        resp = self.harness.pop_can_tx("dev1")
-        self.assert_true(resp is not None and resp["id"] == 141, "Expected TX_AXIS_GAINS (141)")
-        self.assert_equal(resp["data"], [100, 100, 100, 100, 100, 100], "Default axis gains must all be 100%")
+        # 1. SET axis gains via SCR_USER1..6 (stored as gain + 1): FB=50%, LR=25%, UD=100%, Yaw=50%, Pitch=0%, Roll=100%
+        gains = [50, 25, 100, 50, 0, 100]
+        for idx, g in enumerate(gains):
+            _, st, val = self.param_set(f"SCR_USER{idx + 1}", g + 1, save=1, seq=idx)
+            self.assert_equal(st, 1, f"SCR_USER{idx + 1} SET must succeed")
+            self.assert_equal(int(round(val)), g + 1)
 
-        # 2. SET axis gains: FB=50%, LR=25%, UD=100%, Yaw=50%, Pitch=0%, Roll=100%
-        self.harness.push_can_rx("dev1", 140, [50, 25, 100, 50, 0, 100])
-        self.harness.step_update()
-        resp = self.harness.pop_can_tx("dev1")
-        self.assert_equal(resp["data"], [50, 25, 100, 50, 0, 100], "Updated axis gains must echo back")
-        self.assert_equal(int(self.harness.eval_return_number("param:get('SCR_USER1')")), 51, "SCR_USER1 must store FB gain+1 (51)")
-        self.assert_equal(int(self.harness.eval_return_number("param:get('SCR_USER5')")), 1, "SCR_USER5 must store Pitch 0% as 1")
-
-        # 3. Arm and drive full stick on all axes -> verify per-axis scaling
+        # 2. Arm and drive full stick on all axes -> verify live cache refresh & per-axis scaling
         self.harness.push_can_rx("dev1", 60, [0])
         self.harness.step_update()
+        self.harness.clear_tx_queues()
         self.harness.push_can_rx("dev1", 100, [255, 255, 255, 0, 255, 0])
         self.harness.step_update()
         self.assert_equal(self.harness.get_rc_override(5), 1700, "RC5 (Forward 50%) must be 1700 us")
@@ -847,10 +865,9 @@ class TestBench:
         self.assert_equal(self.harness.get_rc_override(2), 1500, "RC2 (Pitch 0%) must be 1500 us")
         self.assert_equal(self.harness.get_rc_override(1), 1100, "RC1 (Roll 100% rev) must be 1100 us")
 
-        # 4. Global speed limit 50% saves MOT_PWM_MIN/MAX without double-scaling RC5 (remains 1700 us for 50% axis gain)
-        self.harness.push_can_rx("dev1", 120, [50])
-        self.harness.step_update()
-        self.assert_equal(int(self.harness.eval_return_number("param:get('MOT_PWM_MAX')")), 1700, "MOT_PWM_MAX must be 1700 at 50% global limit")
+        # 3. Global speed limit 50% saves MOT_PWM_MIN/MAX without double-scaling RC5 (remains 1700 us for 50% axis gain)
+        self.param_set("MOT_PWM_MIN", 1300, save=1, seq=10)
+        self.param_set("MOT_PWM_MAX", 1700, save=1, seq=11)
         self.harness.push_can_rx("dev1", 100, [255, 127, 127, 127, 127, 127])
         self.harness.step_update()
         self.assert_equal(self.harness.get_rc_override(5), 1700, "RC5 must stay 1700 us (50% axis gain, no double-scaling with MOT_PWM_MAX)")
@@ -928,64 +945,52 @@ class TestBench:
         done = self.harness.pop_can_tx("dev1")
         self.assert_true(done is not None and done["id"] == 171 and done["data"] == [1], "Motor test must still complete cleanly")
 
-    def test_37_pid_params_get_set_and_validation(self):
-        import struct
-
-        # 1. GET ATC_RAT_RLL_P (param_id=2, default 0.135)
-        self.harness.push_can_rx("dev1", 150, [2])
-        self.harness.step_update()
-        resp = self.harness.pop_can_tx("dev1")
-        self.assert_true(resp is not None and resp["id"] == 151 and len(resp["data"]) == 6, "Expected 6-byte TX_PID_PARAM (151)")
-        self.assert_equal(resp["data"][0], 2, "param_id must echo 2")
-        self.assert_equal(resp["data"][1], 1, "GET status must be 1 (OK)")
-        val = struct.unpack("<f", bytes(resp["data"][2:6]))[0]
+    def test_37_generic_param_protocol_and_validation(self):
+        # 1. GET 13-char PID param (2 chunks): ATC_RAT_RLL_P (default 0.135)
+        seq, st, val = self.param_get("ATC_RAT_RLL_P", seq=1)
+        self.assert_equal(seq, 1)
+        self.assert_equal(st, 1, "GET ATC_RAT_RLL_P must return OK (1)")
         self.assert_true(abs(val - 0.135) < 1e-5, f"Expected ATC_RAT_RLL_P=0.135, got {val}")
 
-        # 2. SET PSC_D_VEL_P (param_id=17) to 10.25 with save_flag=1
-        payload = [17, 1] + list(struct.pack("<f", 10.25))
-        self.harness.push_can_rx("dev1", 150, payload)
-        self.harness.step_update()
-        resp = self.harness.pop_can_tx("dev1")
-        self.assert_equal(resp["data"][0], 17, "param_id must echo 17")
-        self.assert_equal(resp["data"][1], 1, "SET status must be 1 (OK)")
-        val = struct.unpack("<f", bytes(resp["data"][2:6]))[0]
-        self.assert_true(abs(val - 10.25) < 1e-5, f"Expected PSC_D_VEL_P=10.25, got {val}")
-        self.assert_true(abs(self.harness.eval_return_number("param:get('PSC_D_VEL_P')") - 10.25) < 1e-5)
+        # 2. SET 16-char arbitrary param (3 chunks): AHRS_ORIENTATION = 0 (RAM only, save=0)
+        seq, st, val = self.param_set("AHRS_ORIENTATION", 0.0, save=0, seq=2)
+        self.assert_equal(seq, 2)
+        self.assert_equal(st, 1, "SET 16-char param (3 chunks) must return OK (1)")
+        self.assert_equal(int(round(val)), 0)
+        self.assert_equal(self.harness.eval_return_string("tostring(param.last_write_saved)"), "false", "save=0 must use param:set (RAM only)")
 
-        # 3. Live tuning while armed: SET ATC_RAT_PIT_D (param_id=9) to 0.0045
+        # 3. SET with save=1 (Flash) on PSC_D_VEL_P = 10.25
+        seq, st, val = self.param_set("PSC_D_VEL_P", 10.25, save=1, seq=3)
+        self.assert_equal(st, 1)
+        self.assert_true(abs(val - 10.25) < 1e-5)
+        self.assert_equal(self.harness.eval_return_string("tostring(param.last_write_saved)"), "true", "save=1 must use param:set_and_save")
+
+        # 4. Live tuning while armed: SET ATC_RAT_PIT_D = 0.0045 and MOT_SAFE_DISARM = 1
         self.harness.push_can_rx("dev1", 60, [0])
         self.harness.step_update()
         self.harness.clear_tx_queues()
-        payload = [9, 1] + list(struct.pack("<f", 0.0045))
-        self.harness.push_can_rx("dev1", 150, payload)
-        self.harness.step_update()
-        resp = self.harness.pop_can_tx("dev1")
-        self.assert_equal(resp["data"][1], 1, "Live PID tuning while armed must succeed")
-        val = struct.unpack("<f", bytes(resp["data"][2:6]))[0]
-        self.assert_true(abs(val - 0.0045) < 1e-5, f"Expected ATC_RAT_PIT_D=0.0045, got {val}")
+        _, st, val = self.param_set("ATC_RAT_PIT_D", 0.0045, save=1, seq=4)
+        self.assert_equal(st, 1, "Live PID tuning while armed must succeed")
+        self.assert_true(abs(val - 0.0045) < 1e-5)
 
-        # 4. Reject out-of-range value (ATC_RAT_RLL_P = 99.0 > max 2.0) -> status=0, unchanged
-        payload = [2, 1] + list(struct.pack("<f", 99.0))
-        self.harness.push_can_rx("dev1", 150, payload)
-        self.harness.step_update()
-        resp = self.harness.pop_can_tx("dev1")
-        self.assert_equal(resp["data"][1], 0, "Out-of-range PID write must return status=0")
-        val = struct.unpack("<f", bytes(resp["data"][2:6]))[0]
-        self.assert_true(abs(val - 0.135) < 1e-5, "Rejected PID must retain previous value 0.135")
+        # 5. Reject NaN float -> status=2 (INVALID_VALUE), value unchanged
+        _, st, val = self.param_set("ATC_RAT_RLL_P", float("nan"), save=1, seq=5)
+        self.assert_equal(st, 2, "NaN write must return INVALID_VALUE (2)")
+        self.assert_true(abs(val - 0.135) < 1e-5, "Rejected NaN must retain previous value 0.135")
 
-        # 5. Reject NaN float -> status=0, unchanged
-        payload = [2, 1] + list(struct.pack("<f", float("nan")))
-        self.harness.push_can_rx("dev1", 150, payload)
-        self.harness.step_update()
-        resp = self.harness.pop_can_tx("dev1")
-        self.assert_equal(resp["data"][1], 0, "NaN PID write must return status=0")
+        # 6. Reject unknown parameter -> status=0 (NOT_FOUND)
+        _, st, _ = self.param_get("DOES_NOT_EXIST", seq=6)
+        self.assert_equal(st, 0, "Unknown param GET must return NOT_FOUND (0)")
+        _, st, _ = self.param_set("DOES_NOT_EXIST", 1.0, save=1, seq=7)
+        self.assert_equal(st, 0, "Unknown param SET must return NOT_FOUND (0)")
 
-        # 6. Reject unknown param_id (99) -> status=0
-        self.harness.push_can_rx("dev1", 150, [99])
+        # 7. Reject incomplete transfer (missing chunk / wrong expected length) -> status=5 (INCOMPLETE)
+        self.harness.push_can_rx("dev1", 120, [(8 << 4) | 0] + list(b"MOT_PWM"))
+        self.harness.push_can_rx("dev1", 120, [(8 << 4) | 3, 11])  # claims 11 bytes but only 7 sent
         self.harness.step_update()
         resp = self.harness.pop_can_tx("dev1")
-        self.assert_equal(resp["data"][0], 99)
-        self.assert_equal(resp["data"][1], 0, "Unknown param_id must return status=0")
+        self.assert_true(resp is not None and resp["id"] == 121 and resp["data"][0] == 8 and resp["data"][1] == 5,
+                         "Incomplete transfer must return INCOMPLETE (5)")
 
     def test_38_ahrs_imu_telemetry_streaming(self):
         import math, struct
@@ -1098,12 +1103,12 @@ class TestBench:
             ("Test 29: Empty Cycle Time Frame Ignores Stale Buffer", self.test_29_empty_update_cycle_ignores_stale_buffer),
             ("Test 30: External Arm Resets Heartbeat/Watchdog Timers", self.test_30_external_arm_resets_timers_cleanly),
             ("Test 31: External Disarm Cancels Active Motor Test", self.test_31_external_disarm_cancels_active_motor_test),
-            ("Test 32: Motor Config Directions & ESC Port Mapping (ID 130 -> 131)", self.test_32_motor_config_directions_and_port_mapping),
-            ("Test 33: Per-Axis Gains Get/Set & Combined Scaling (ID 140 -> 141)", self.test_33_per_axis_gains_get_set_and_scaling),
+            ("Test 32: Motor Config Directions & ESC Port Mapping (Unified Param 120 -> 121)", self.test_32_motor_config_directions_and_port_mapping),
+            ("Test 33: Per-Axis Gains Get/Set & Combined Scaling (Unified Param 120 -> 121)", self.test_33_per_axis_gains_get_set_and_scaling),
             ("Test 34: Non-Bridge Traffic Does Not Hijack Active CAN Port", self.test_34_non_bridge_traffic_does_not_hijack_active_port),
             ("Test 35: Rapid Flight Mode Switching Without Throttle", self.test_35_rapid_flight_mode_switching_without_throttle),
             ("Test 36: Arm Rejected During Active Bench Motor Test", self.test_36_arm_rejected_during_active_motor_test),
-            ("Test 37: Attitude & Depth Hold PID Get/Set & Validation (ID 150 -> 151)", self.test_37_pid_params_get_set_and_validation),
+            ("Test 37: Unified Generic Parameter Protocol & Validation (ID 120 -> 121)", self.test_37_generic_param_protocol_and_validation),
             ("Test 38: AHRS IMU Telemetry Streaming (ID 180 -> 181..184)", self.test_38_ahrs_imu_telemetry_streaming),
         ]
 

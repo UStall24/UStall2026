@@ -338,16 +338,25 @@ param = {
         PSC_D_ACC_P      = 0.05,
         PSC_D_ACC_I      = 0.01,
         PSC_D_ACC_D      = 0.0,
+        -- General ArduSub params for arbitrary param read/write tests
+        MOT_SAFE_DISARM  = 0,
+        BARO_PROBE_EXT   = 768,
+        AHRS_ORIENTATION = 4,
     },
+    last_write_saved = nil,
     get = function(self, name)
         return self.params[name]
     end,
     set = function(self, name, val)
+        if self.params[name] == nil then return false end
         self.params[name] = val
+        self.last_write_saved = false
         return true
     end,
     set_and_save = function(self, name, val)
+        if self.params[name] == nil then return false end
         self.params[name] = val
+        self.last_write_saved = true
         return true
     end
 }
@@ -396,6 +405,10 @@ function M.reset_state()
     param.params["PSC_D_ACC_P"]      = 0.05
     param.params["PSC_D_ACC_I"]      = 0.01
     param.params["PSC_D_ACC_D"]      = 0.0
+    param.params["MOT_SAFE_DISARM"]  = 0
+    param.params["BARO_PROBE_EXT"]   = 768
+    param.params["AHRS_ORIENTATION"] = 4
+    param.last_write_saved = nil
     for _, ch in pairs(rc.channels) do
         ch.override_pwm = 0
     end

@@ -1,7 +1,6 @@
 using GalaSoft.MvvmLight;
 using GalaSoft.MvvmLight.Command;
 using System;
-using System.Buffers.Binary;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,7 +11,6 @@ namespace UStallGUI.ViewModel
 {
     public class PidParameterItem : ObservableObject
     {
-        public byte ParamId { get; }
         public string Name { get; }
         public float DefaultValue { get; }
         public float MinValue { get; }
@@ -28,9 +26,8 @@ namespace UStallGUI.ViewModel
         public string ToolTipText =>
             $"{Name} (Default: {FormatFloat(DefaultValue)}, Range: {FormatFloat(MinValue)}-{FormatFloat(MaxValue)})";
 
-        public PidParameterItem(byte paramId, string name, float defaultValue, float minValue, float maxValue)
+        public PidParameterItem(string name, float defaultValue, float minValue, float maxValue)
         {
-            ParamId = paramId;
             Name = name;
             DefaultValue = defaultValue;
             MinValue = minValue;
@@ -238,34 +235,34 @@ namespace UStallGUI.ViewModel
         }
 
         // Attitude Roll PIDs
-        public PidParameterItem RollAngP { get; } = new(1, "ATC_ANG_RLL_P", 6.0f, 0f, 20f);
-        public PidParameterItem RollRateP { get; } = new(2, "ATC_RAT_RLL_P", 0.135f, 0f, 2f);
-        public PidParameterItem RollRateI { get; } = new(3, "ATC_RAT_RLL_I", 0.09f, 0f, 2f);
-        public PidParameterItem RollRateD { get; } = new(4, "ATC_RAT_RLL_D", 0.0036f, 0f, 0.5f);
-        public PidParameterItem RollRateIMax { get; } = new(5, "ATC_RAT_RLL_IMAX", 0.444f, 0f, 1f);
+        public PidParameterItem RollAngP { get; } = new("ATC_ANG_RLL_P", 6.0f, 0f, 20f);
+        public PidParameterItem RollRateP { get; } = new("ATC_RAT_RLL_P", 0.135f, 0f, 2f);
+        public PidParameterItem RollRateI { get; } = new("ATC_RAT_RLL_I", 0.09f, 0f, 2f);
+        public PidParameterItem RollRateD { get; } = new("ATC_RAT_RLL_D", 0.0036f, 0f, 0.5f);
+        public PidParameterItem RollRateIMax { get; } = new("ATC_RAT_RLL_IMAX", 0.444f, 0f, 1f);
 
         // Attitude Pitch PIDs
-        public PidParameterItem PitchAngP { get; } = new(6, "ATC_ANG_PIT_P", 6.0f, 0f, 20f);
-        public PidParameterItem PitchRateP { get; } = new(7, "ATC_RAT_PIT_P", 0.135f, 0f, 2f);
-        public PidParameterItem PitchRateI { get; } = new(8, "ATC_RAT_PIT_I", 0.09f, 0f, 2f);
-        public PidParameterItem PitchRateD { get; } = new(9, "ATC_RAT_PIT_D", 0.0036f, 0f, 0.5f);
-        public PidParameterItem PitchRateIMax { get; } = new(10, "ATC_RAT_PIT_IMAX", 0.444f, 0f, 1f);
+        public PidParameterItem PitchAngP { get; } = new("ATC_ANG_PIT_P", 6.0f, 0f, 20f);
+        public PidParameterItem PitchRateP { get; } = new("ATC_RAT_PIT_P", 0.135f, 0f, 2f);
+        public PidParameterItem PitchRateI { get; } = new("ATC_RAT_PIT_I", 0.09f, 0f, 2f);
+        public PidParameterItem PitchRateD { get; } = new("ATC_RAT_PIT_D", 0.0036f, 0f, 0.5f);
+        public PidParameterItem PitchRateIMax { get; } = new("ATC_RAT_PIT_IMAX", 0.444f, 0f, 1f);
 
         // Attitude Yaw PIDs
-        public PidParameterItem YawAngP { get; } = new(11, "ATC_ANG_YAW_P", 6.0f, 0f, 20f);
-        public PidParameterItem YawRateP { get; } = new(12, "ATC_RAT_YAW_P", 0.18f, 0f, 2f);
-        public PidParameterItem YawRateI { get; } = new(13, "ATC_RAT_YAW_I", 0.018f, 0f, 2f);
-        public PidParameterItem YawRateD { get; } = new(14, "ATC_RAT_YAW_D", 0.0f, 0f, 0.5f);
-        public PidParameterItem YawRateIMax { get; } = new(15, "ATC_RAT_YAW_IMAX", 0.222f, 0f, 1f);
+        public PidParameterItem YawAngP { get; } = new("ATC_ANG_YAW_P", 6.0f, 0f, 20f);
+        public PidParameterItem YawRateP { get; } = new("ATC_RAT_YAW_P", 0.18f, 0f, 2f);
+        public PidParameterItem YawRateI { get; } = new("ATC_RAT_YAW_I", 0.018f, 0f, 2f);
+        public PidParameterItem YawRateD { get; } = new("ATC_RAT_YAW_D", 0.0f, 0f, 0.5f);
+        public PidParameterItem YawRateIMax { get; } = new("ATC_RAT_YAW_IMAX", 0.222f, 0f, 1f);
 
         // Depth Hold (ALT_HOLD) Z-axis PIDs
-        public PidParameterItem DepthPosP { get; } = new(16, "PSC_D_POS_P", 3.0f, 0f, 15f);
-        public PidParameterItem DepthVelP { get; } = new(17, "PSC_D_VEL_P", 8.0f, 0f, 25f);
-        public PidParameterItem DepthVelI { get; } = new(18, "PSC_D_VEL_I", 0.0f, 0f, 10f);
-        public PidParameterItem DepthVelD { get; } = new(19, "PSC_D_VEL_D", 0.0f, 0f, 5f);
-        public PidParameterItem DepthAccP { get; } = new(20, "PSC_D_ACC_P", 0.05f, 0f, 2f);
-        public PidParameterItem DepthAccI { get; } = new(21, "PSC_D_ACC_I", 0.01f, 0f, 2f);
-        public PidParameterItem DepthAccD { get; } = new(22, "PSC_D_ACC_D", 0.0f, 0f, 0.5f);
+        public PidParameterItem DepthPosP { get; } = new("PSC_D_POS_P", 3.0f, 0f, 15f);
+        public PidParameterItem DepthVelP { get; } = new("PSC_D_VEL_P", 8.0f, 0f, 25f);
+        public PidParameterItem DepthVelI { get; } = new("PSC_D_VEL_I", 0.0f, 0f, 10f);
+        public PidParameterItem DepthVelD { get; } = new("PSC_D_VEL_D", 0.0f, 0f, 5f);
+        public PidParameterItem DepthAccP { get; } = new("PSC_D_ACC_P", 0.05f, 0f, 2f);
+        public PidParameterItem DepthAccI { get; } = new("PSC_D_ACC_I", 0.01f, 0f, 2f);
+        public PidParameterItem DepthAccD { get; } = new("PSC_D_ACC_D", 0.0f, 0f, 0.5f);
 
         private readonly PidParameterItem[] _allPidParams;
 
@@ -274,6 +271,48 @@ namespace UStallGUI.ViewModel
         public RelayCommand ResetPidsToDefault_Command { get; }
 
         #endregion PID Parameters (Attitude & Depth Hold)
+
+        #region Generic Parameter Change
+
+        private string _paramNameText = string.Empty;
+        public string ParamNameText
+        {
+            get => _paramNameText;
+            set => Set(ref _paramNameText, value);
+        }
+
+        private string _paramValueText = string.Empty;
+        public string ParamValueText
+        {
+            get => _paramValueText;
+            set => Set(ref _paramValueText, value);
+        }
+
+        private bool _paramSaveToFlash = true;
+        public bool ParamSaveToFlash
+        {
+            get => _paramSaveToFlash;
+            set => Set(ref _paramSaveToFlash, value);
+        }
+
+        private bool _paramOp_Enabled = true;
+        public bool ParamOp_Enabled
+        {
+            get => _paramOp_Enabled;
+            private set
+            {
+                if (Set(ref _paramOp_Enabled, value))
+                {
+                    ReadParam_Command?.RaiseCanExecuteChanged();
+                    WriteParam_Command?.RaiseCanExecuteChanged();
+                }
+            }
+        }
+
+        public RelayCommand ReadParam_Command { get; }
+        public RelayCommand WriteParam_Command { get; }
+
+        #endregion Generic Parameter Change
 
         #region Flight Mode Options
 
@@ -400,6 +439,9 @@ namespace UStallGUI.ViewModel
             PullPids_Command = new RelayCommand(() => _ = PullPidsFromPixhawkAsync(), () => PidSync_Enabled);
             ApplyPids_Command = new RelayCommand(() => _ = ApplyPidsToPixhawkAsync(), () => PidSync_Enabled);
             ResetPidsToDefault_Command = new RelayCommand(ResetPidsToDefaults);
+
+            ReadParam_Command = new RelayCommand(() => _ = ReadParamFromPixhawkAsync(), () => ParamOp_Enabled);
+            WriteParam_Command = new RelayCommand(() => _ = WriteParamToPixhawkAsync(), () => ParamOp_Enabled);
         }
 
         private Task<byte[]> SendAndWaitForResponseAsync(
@@ -788,25 +830,148 @@ namespace UStallGUI.ViewModel
             can.SendFrame((ushort)cmd, new byte[] { 127, 127, 127, 127, 127, 127 });
         }
 
+        public static int ComputeSpeedLimitPercent(float pwmMin, float pwmMax)
+        {
+            if (pwmMax < 1501f || pwmMax > 1900f)
+                return 100;
+            if (pwmMax <= 1501f && pwmMin >= 1499f)
+                return 0;
+            return Math.Clamp((int)Math.Round(((pwmMax - 1500.0) / 400.0) * 100.0), 0, 100);
+        }
+
         private async Task SendSpeedLimitAsync(int percent)
         {
             if (can == null || !can.IsOpen)
                 return;
 
-            byte clamped = (byte)Math.Clamp(percent, 0, 100);
-            var resp = await SendAndWaitForResponseAsync(
-                (ushort)SendAddressesControlUnit.SetSpeedLimit,
-                (ushort)RecieveAddressesControlUnit.SetSpeedLimit,
-                new byte[] { clamped },
-                300);
+            int clamped = Math.Clamp(percent, 0, 100);
+            int halfSpan = Math.Max(1, (int)Math.Round(400.0 * (clamped / 100.0)));
+            var minRes = await can.SetParamAsync("MOT_PWM_MIN", 1500 - halfSpan, saveToFlash: true, 400);
+            var maxRes = await can.SetParamAsync("MOT_PWM_MAX", 1500 + halfSpan, saveToFlash: true, 400);
 
-            if (resp.Length > 0)
+            if (minRes.Ok && maxRes.Ok)
             {
-                MainWindowViewModel.Instance?.LogToControlBox($"Pixhawk max thruster speed set to {resp[0]}%.");
+                int actualPct = ComputeSpeedLimitPercent(minRes.Value, maxRes.Value);
+                MainWindowViewModel.Instance?.LogToControlBox($"Pixhawk max thruster speed set to {actualPct}%.");
+            }
+            else
+            {
+                string err = !minRes.Ok ? minRes.StatusMessage : maxRes.StatusMessage;
+                MainWindowViewModel.Instance?.LogToControlBox($"Failed to set Pixhawk speed limit: {err}.");
             }
         }
 
         #endregion Flight Mode & Speed Limit Helpers
+
+        #region Generic Parameter Change Helpers
+
+        public async Task ReadParamFromPixhawkAsync()
+        {
+            if (can == null || !can.IsOpen)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox("Cannot read parameter: USB-CAN adapter not connected.");
+                return;
+            }
+
+            string name = (ParamNameText ?? string.Empty).Trim().ToUpperInvariant();
+            if (string.IsNullOrEmpty(name))
+            {
+                MainWindowViewModel.Instance?.LogToControlBox("Enter a Pixhawk parameter name to read (e.g. MOT_SAFE_DISARM).");
+                return;
+            }
+
+            if (!ParamOp_Enabled)
+                return;
+
+            ParamOp_Enabled = false;
+            try
+            {
+                ParamNameText = name;
+                var res = await can.GetParamAsync(name, 500);
+                if (res.Ok)
+                {
+                    string formatted = PidParameterItem.FormatFloat(res.Value);
+                    ParamValueText = formatted;
+                    MainWindowViewModel.Instance?.LogToControlBox($"Parameter {name} = {formatted}");
+                }
+                else
+                {
+                    MainWindowViewModel.Instance?.LogToControlBox($"Failed to read parameter '{name}': {res.StatusMessage}.");
+                }
+            }
+            catch (Exception ex)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox($"Read parameter error: {ex.Message}");
+            }
+            finally
+            {
+                ParamOp_Enabled = true;
+            }
+        }
+
+        public async Task WriteParamToPixhawkAsync()
+        {
+            if (can == null || !can.IsOpen)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox("Cannot write parameter: USB-CAN adapter not connected.");
+                return;
+            }
+
+            string name = (ParamNameText ?? string.Empty).Trim().ToUpperInvariant();
+            if (string.IsNullOrEmpty(name))
+            {
+                MainWindowViewModel.Instance?.LogToControlBox("Enter a Pixhawk parameter name to write.");
+                return;
+            }
+
+            string normalizedVal = (ParamValueText ?? string.Empty).Trim().Replace(',', '.');
+            if (!float.TryParse(normalizedVal, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsedVal) || !float.IsFinite(parsedVal))
+            {
+                MainWindowViewModel.Instance?.LogToControlBox($"Invalid numeric value '{ParamValueText}' for parameter {name}.");
+                return;
+            }
+
+            if (!ParamOp_Enabled)
+                return;
+
+            ParamOp_Enabled = false;
+            try
+            {
+                ParamNameText = name;
+                var res = await can.SetParamAsync(name, parsedVal, ParamSaveToFlash, 500);
+                if (res.Ok)
+                {
+                    string confirmed = PidParameterItem.FormatFloat(res.Value);
+                    ParamValueText = confirmed;
+                    string mode = ParamSaveToFlash ? "saved to flash" : "RAM only";
+                    MainWindowViewModel.Instance?.LogToControlBox($"Parameter {name} set to {confirmed} ({mode}).");
+
+                    // Keep matching PID UI fields in sync if the user edited a PID parameter directly
+                    foreach (var pid in _allPidParams)
+                    {
+                        if (string.Equals(pid.Name, name, StringComparison.OrdinalIgnoreCase))
+                        {
+                            pid.SetValue(res.Value);
+                            break;
+                        }
+                    }
+                }
+                else
+                {
+                    MainWindowViewModel.Instance?.LogToControlBox($"Failed to write parameter '{name}': {res.StatusMessage}.");
+                }
+            }
+            catch (Exception ex)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox($"Write parameter error: {ex.Message}");
+            }
+            finally
+            {
+                ParamOp_Enabled = true;
+            }
+        }
+
+        #endregion Generic Parameter Change Helpers
 
         #region PID Sync Helpers
 
@@ -827,17 +992,10 @@ namespace UStallGUI.ViewModel
                 int okCount = 0;
                 foreach (var item in _allPidParams)
                 {
-                    var resp = await SendAndWaitForResponseAsync(
-                        (ushort)SendAddressesControlUnit.PidParam,
-                        (ushort)RecieveAddressesControlUnit.PidParam,
-                        new byte[] { item.ParamId },
-                        300,
-                        data => data.Length >= 6 && data[0] == item.ParamId);
-
-                    if (resp.Length >= 6 && resp[0] == item.ParamId && resp[1] == 1)
+                    var res = await can.GetParamAsync(item.Name, 400);
+                    if (res.Ok)
                     {
-                        float val = BinaryPrimitives.ReadSingleLittleEndian(resp.AsSpan(2, 4));
-                        item.SetValue(val);
+                        item.SetValue(res.Value);
                         okCount++;
                     }
                 }
@@ -885,25 +1043,13 @@ namespace UStallGUI.ViewModel
             try
             {
                 int okCount = 0;
-                byte[] payload = new byte[6];
                 for (int i = 0; i < _allPidParams.Length; i++)
                 {
                     var item = _allPidParams[i];
-                    payload[0] = item.ParamId;
-                    payload[1] = 1; // save_flag = 1 (param:set_and_save)
-                    BinaryPrimitives.WriteSingleLittleEndian(payload.AsSpan(2, 4), parsedValues[i]);
-
-                    var resp = await SendAndWaitForResponseAsync(
-                        (ushort)SendAddressesControlUnit.PidParam,
-                        (ushort)RecieveAddressesControlUnit.PidParam,
-                        payload,
-                        300,
-                        data => data.Length >= 6 && data[0] == item.ParamId);
-
-                    if (resp.Length >= 6 && resp[0] == item.ParamId && resp[1] == 1)
+                    var res = await can.SetParamAsync(item.Name, parsedValues[i], saveToFlash: true, 400);
+                    if (res.Ok)
                     {
-                        float confirmed = BinaryPrimitives.ReadSingleLittleEndian(resp.AsSpan(2, 4));
-                        item.SetValue(confirmed);
+                        item.SetValue(res.Value);
                         okCount++;
                     }
                 }

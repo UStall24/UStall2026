@@ -36,7 +36,7 @@
 -- ==============================================================================
 
 local SCRIPT_NAME    = "ROV CAN bridge"
-local SCRIPT_VERSION = "1.6"
+local SCRIPT_VERSION = "1.7"
 
 -- CAN Driver handles (lazy initialized in update loop to prevent boot race conditions)
 local can_dev1       = nil
@@ -60,10 +60,7 @@ local C = {
     RX_CTRL_MANUAL         = 90,
     RX_CTRL_STABILIZE      = 100,
     RX_CTRL_DEPTH_HOLD     = 110,
-    RX_SET_SPEED_LIMIT     = 120,
-    RX_MOTOR_CONFIG        = 130,
-    RX_AXIS_GAINS          = 140,
-    RX_PID_PARAM           = 150,
+    RX_PARAM               = 120,
     RX_UPDATE_CYCLE        = 160,
     RX_TEST_MOTOR          = 170,
     RX_IMU_CONFIG          = 180,
@@ -74,16 +71,22 @@ local C = {
     TX_INIT_THRUSTERS      = 61,
     TX_DEINIT_THRUST       = 71,
     TX_RESET_ERR           = 81,
-    TX_SET_SPEED_LIMIT     = 121,
-    TX_MOTOR_CONFIG        = 131,
-    TX_AXIS_GAINS          = 141,
-    TX_PID_PARAM           = 151,
+    TX_PARAM               = 121,
     TX_UPDATE_CYCLE        = 161,
     TX_TEST_MOTOR          = 171,
     TX_IMU_CONFIG          = 181,
     TX_IMU_ATT             = 182,
     TX_IMU_GYRO            = 183,
     TX_IMU_ACCEL           = 184,
+
+    -- Generic Parameter Protocol status codes (TX_PARAM byte 2)
+    PARAM_NOT_FOUND        = 0,
+    PARAM_OK               = 1,
+    PARAM_INVALID_VALUE    = 2,
+    PARAM_WRITE_FAILED     = 3,
+    PARAM_DISARM_REQUIRED  = 4,
+    PARAM_INCOMPLETE       = 5,
+    PARAM_MAX_NAME_LEN     = 16,
 
     -- Health payload markers (avoids ping-pong loops on IDs 40/41)
     HEALTH_GUI_PROBE       = 1,
@@ -123,44 +126,10 @@ local BRIDGE_RX_IDS = {
     [C.RX_CTRL_MANUAL]     = true,
     [C.RX_CTRL_STABILIZE]  = true,
     [C.RX_CTRL_DEPTH_HOLD] = true,
-    [C.RX_SET_SPEED_LIMIT] = true,
-    [C.RX_MOTOR_CONFIG]    = true,
-    [C.RX_AXIS_GAINS]      = true,
-    [C.RX_PID_PARAM]       = true,
+    [C.RX_PARAM]           = true,
     [C.RX_UPDATE_CYCLE]    = true,
     [C.RX_TEST_MOTOR]      = true,
     [C.RX_IMU_CONFIG]      = true,
-}
-
--- Indexed ArduSub Attitude & Depth Hold PID allowlist (CAN ID 150 -> 151)
--- Format: [param_id] = { arducopter_param_name, min_val, max_val }
-local PID_PARAMS = {
-    -- Attitude Roll
-    [1]  = { "ATC_ANG_RLL_P",    0.0, 20.0 },
-    [2]  = { "ATC_RAT_RLL_P",    0.0,  2.0 },
-    [3]  = { "ATC_RAT_RLL_I",    0.0,  2.0 },
-    [4]  = { "ATC_RAT_RLL_D",    0.0,  0.5 },
-    [5]  = { "ATC_RAT_RLL_IMAX", 0.0,  1.0 },
-    -- Attitude Pitch
-    [6]  = { "ATC_ANG_PIT_P",    0.0, 20.0 },
-    [7]  = { "ATC_RAT_PIT_P",    0.0,  2.0 },
-    [8]  = { "ATC_RAT_PIT_I",    0.0,  2.0 },
-    [9]  = { "ATC_RAT_PIT_D",    0.0,  0.5 },
-    [10] = { "ATC_RAT_PIT_IMAX", 0.0,  1.0 },
-    -- Attitude Yaw
-    [11] = { "ATC_ANG_YAW_P",    0.0, 20.0 },
-    [12] = { "ATC_RAT_YAW_P",    0.0,  2.0 },
-    [13] = { "ATC_RAT_YAW_I",    0.0,  2.0 },
-    [14] = { "ATC_RAT_YAW_D",    0.0,  0.5 },
-    [15] = { "ATC_RAT_YAW_IMAX", 0.0,  1.0 },
-    -- Depth Hold (ALT_HOLD) Z-axis
-    [16] = { "PSC_D_POS_P",      0.0, 15.0 },
-    [17] = { "PSC_D_VEL_P",      0.0, 25.0 },
-    [18] = { "PSC_D_VEL_I",      0.0, 10.0 },
-    [19] = { "PSC_D_VEL_D",      0.0,  5.0 },
-    [20] = { "PSC_D_ACC_P",      0.0,  2.0 },
-    [21] = { "PSC_D_ACC_I",      0.0,  2.0 },
-    [22] = { "PSC_D_ACC_D",      0.0,  0.5 },
 }
 
 -- ==============================================================================
@@ -260,9 +229,15 @@ local rx_data = {0, 0, 0, 0, 0, 0, 0, 0}
 local tx_ack_payload  = {}
 local tx_resp_single  = {0}
 local tx_health_status= {0, 0, 0} -- [marker (1=probe/2=ping), armed (0/1), mode]
-local tx_motor_cfg    = {0, 1, 2, 3, 4, 5, 6}
-local tx_pid_resp     = {0, 0, 0, 0, 0, 0} -- [param_id, status (1=OK/0=Err), float32_le (4 bytes)]
 local axis_gains      = {100, 100, 100, 100, 100, 100} -- [FB, LR, UD, Yaw, Pitch, Roll] in %
+
+-- Generic Parameter Protocol state & pre-allocated TX/RX buffers (CAN ID 120 -> 121)
+local param_io = {
+    seq       = -1,
+    name_len  = 0,
+    name_buf  = {},
+    tx_resp   = {0, 0, 0, 0, 0, 0}, -- [seq, status, float32_le (4 B)]
+}
 
 -- AHRS IMU telemetry streaming state & pre-allocated zero-GC TX buffers
 local imu = {
@@ -283,6 +258,8 @@ local function init_axis_gains()
             local v = param:get("SCR_USER" .. tostring(i))
             if v and v >= 1 and v <= 101 then
                 axis_gains[i] = math.floor(v) - 1
+            else
+                axis_gains[i] = 100
             end
         end
     end
@@ -330,17 +307,15 @@ local function init_speed_limit()
     end
 end
 
--- Persist global speed limit to MOT_PWM_MIN / MOT_PWM_MAX so ArduSub caps ALL outputs
--- (MANUAL, STABILIZE, ALT_HOLD, IMU/depth PID corrections, and auto-surface) across reboots.
--- Keeps MOT_PWM_MIN < MOT_PWM_MAX (1499/1501 at 0%) to satisfy ArduSub's check_mot_pwm_params().
-local function save_speed_limit(pct)
-    max_speed_percent = math.max(0, math.min(100, math.floor(pct)))
-    if param then
-        local save_fn = param.set_and_save or param.set
-        if save_fn then
-            local half_span = math.max(1, math.floor(400 * (max_speed_percent / 100.0) + 0.5))
-            pcall(save_fn, param, "MOT_PWM_MIN", 1500 - half_span)
-            pcall(save_fn, param, "MOT_PWM_MAX", 1500 + half_span)
+-- Refresh cached motor_channels[] from SERVO1..6_FUNCTION parameters (k_motor1=33 .. k_motor6=38)
+local function refresh_motor_channels_from_params()
+    if param and param.get then
+        for port = 1, 6 do
+            local fn = param:get("SERVO" .. tostring(port) .. "_FUNCTION")
+            if fn and fn >= 33 and fn <= 38 then
+                motor_channels[math.floor(fn) - 32] = port - 1
+                motor_channels_initialized = true
+            end
         end
     end
 end
@@ -633,132 +608,165 @@ local function handle_motor_test(data)
     end
 end
 
--- Get/Set motor directions (MOT_1..6_DIRECTION) and ESC port assignments (SERVO1..6_FUNCTION)
--- Frame format (7 bytes): [dir_mask, out_m1, out_m2, out_m3, out_m4, out_m5, out_m6]
---   dir_mask bit (m-1) = 1 means MOT_<m>_DIRECTION = -1 (reversed), 0 means +1 (normal)
---   out_m<m> (1..6)    = physical SERVO port assigned to k_motor<m> (function 32 + m)
-local function handle_motor_config(data, dlc)
-    on_topside_activity()
-    if dlc >= 7 and param then
-        if arming:is_armed() then
-            gcs:send_text(4, "CAN bridge: disarm before changing motor config")
-        else
-            -- Validate that all 6 output ports are in 1..6 and unique
-            local used = {}
-            local valid = true
-            for m = 1, 6 do
-                local port = math.floor(data[m + 1] or 0)
-                if port < 1 or port > 6 or used[port] then
-                    valid = false
-                    break
-                end
-                used[port] = true
-            end
-
-            if valid then
-                local save_fn = param.set_and_save or param.set
-                local mask = math.floor(data[1] or 0)
-                for m = 1, 6 do
-                    local bit = 2 ^ (m - 1)
-                    local reversed = (math.floor(mask / bit) % 2) == 1
-                    pcall(save_fn, param, "MOT_" .. tostring(m) .. "_DIRECTION", reversed and -1 or 1)
-                end
-                for m = 1, 6 do
-                    local port = math.floor(data[m + 1])
-                    pcall(save_fn, param, "SERVO" .. tostring(port) .. "_FUNCTION", 32 + m)
-                    motor_channels[m] = port - 1
-                end
-                motor_channels_initialized = true
-                gcs:send_text(6, "CAN bridge: motor directions & ESC ports updated")
-            else
-                gcs:send_text(3, "CAN bridge: invalid motor config (ports must be unique 1..6)")
-            end
-        end
+-- ==============================================================================
+-- Unified Generic ArduSub Parameter Protocol (CAN ID 120 -> 121)
+-- ==============================================================================
+-- Chunked TX (GUI -> Pixhawk, ID 120):
+--   Header byte 1: (seq << 4) | ftype, where seq in 0..15, ftype in 0..3
+--   ftype 0: Name chunk 0 (chars  1..7,  up to 7 ASCII bytes)
+--   ftype 1: Name chunk 1 (chars  8..14, up to 7 ASCII bytes)
+--   ftype 2: Name chunk 2 (chars 15..16, up to 2 ASCII bytes)
+--   ftype 3: Execute
+--     GET (2 B): [hdr, name_len]
+--     SET (7 B): [hdr, name_len, save_flag (0=RAM, 1=Flash), float32_le (4 B)]
+--
+-- Reply (Pixhawk -> GUI, ID 121, always 6 B):
+--   [seq, status, float32_le (4 B)]
+--   status: 1=OK, 0=NOT_FOUND, 2=INVALID_VALUE, 3=WRITE_FAILED,
+--           4=DISARM_REQUIRED, 5=INCOMPLETE
+function param_io.send_reply(seq, status, val)
+    param_io.tx_resp[1] = seq
+    local ok_p, b = pcall(string.pack, "<f", val or 0.0)
+    if ok_p and b and #b == 4 then
+        param_io.tx_resp[2] = status
+        param_io.tx_resp[3], param_io.tx_resp[4], param_io.tx_resp[5], param_io.tx_resp[6] = string.byte(b, 1, 4)
+    else
+        param_io.tx_resp[2] = C.PARAM_INVALID_VALUE
+        param_io.tx_resp[3], param_io.tx_resp[4], param_io.tx_resp[5], param_io.tx_resp[6] = 0, 0, 0, 0
     end
-
-    -- Read back live parameters into static reply buffer
-    local dir_mask = 0
-    for m = 1, 6 do
-        local dir = param and param:get("MOT_" .. tostring(m) .. "_DIRECTION") or 1
-        if dir < 0 then
-            dir_mask = dir_mask + (2 ^ (m - 1))
-        end
-        tx_motor_cfg[m + 1] = motor_channels[m] + 1
-    end
-    if param and param.get then
-        for port = 1, 6 do
-            local fn = param:get("SERVO" .. tostring(port) .. "_FUNCTION")
-            if fn and fn >= 33 and fn <= 38 then
-                local m = math.floor(fn) - 32
-                tx_motor_cfg[m + 1] = port
-                motor_channels[m] = port - 1
-            end
-        end
-    end
-    tx_motor_cfg[1] = math.floor(dir_mask)
-    send_can(C.TX_MOTOR_CONFIG, tx_motor_cfg)
+    send_can(C.TX_PARAM, param_io.tx_resp)
 end
 
--- Get/Set indexed ArduSub PID parameter (CAN ID 150 -> 151)
--- Get TX (1 B): [param_id]
--- Set TX (6 B): [param_id, save_flag (1=set_and_save, 0=set), float32_le (4 B)]
--- Reply  (6 B): [param_id, status (1=OK, 0=Err), float32_le (4 B)]
-local function handle_pid_param(data, dlc)
+function param_io.refresh_caches(name)
+    if name == "MOT_PWM_MIN" or name == "MOT_PWM_MAX" then
+        init_speed_limit()
+    elseif name:match("^SCR_USER[1-6]$") then
+        init_axis_gains()
+    elseif name:match("^SERVO[1-6]_FUNCTION$") then
+        refresh_motor_channels_from_params()
+    elseif name:match("^RCMAP_") then
+        rc_channels_initialized = false
+        init_rc_channels()
+    end
+end
+
+function param_io.handle(data, dlc)
     on_topside_activity()
     if dlc < 1 then
-        tx_pid_resp[1], tx_pid_resp[2], tx_pid_resp[3], tx_pid_resp[4], tx_pid_resp[5], tx_pid_resp[6] = 0, 0, 0, 0, 0, 0
-        send_can(C.TX_PID_PARAM, tx_pid_resp)
+        param_io.send_reply(0, C.PARAM_INVALID_VALUE, 0.0)
         return
     end
 
-    local pid = math.floor(data[1] or 0)
-    local entry = PID_PARAMS[pid]
-    if not entry or not param or not param.get then
-        tx_pid_resp[1], tx_pid_resp[2], tx_pid_resp[3], tx_pid_resp[4], tx_pid_resp[5], tx_pid_resp[6] = pid, 0, 0, 0, 0, 0
-        send_can(C.TX_PID_PARAM, tx_pid_resp)
-        return
-    end
+    local hdr   = math.floor(data[1] or 0)
+    local seq   = math.floor(hdr / 16) % 16
+    local ftype = hdr % 16
 
-    local status = 1
-    if dlc >= 6 then
-        local save_flag = data[2] or 1
-        local packed = string.char(data[3], data[4], data[5], data[6])
-        local ok_u, val = pcall(string.unpack, "<f", packed)
-        if not ok_u or type(val) ~= "number" or val ~= val or val == math.huge or val == -math.huge
-           or val < entry[2] or val > entry[3] then
-            status = 0
-            gcs:send_text(4, "CAN bridge: rejected PID " .. entry[1] .. " (invalid/out of range)")
-        else
-            local write_fn = (save_flag ~= 0 and param.set_and_save) or param.set
-            if write_fn then
-                local ok_w, res = pcall(write_fn, param, entry[1], val)
-                if not ok_w or res == false then
-                    status = 0
-                end
-            else
-                status = 0
-            end
+    -- Name chunks (ftype 0, 1, 2)
+    if ftype == 0 then
+        local count = math.min(7, dlc - 1)
+        param_io.seq = seq
+        param_io.name_len = count
+        for i = 1, count do
+            param_io.name_buf[i] = data[i + 1]
         end
-    elseif dlc >= 2 then
-        -- Malformed Set frame (expected 1 B for Get or 6 B for Set)
-        status = 0
+        return
+    elseif ftype == 1 then
+        if param_io.seq == seq and param_io.name_len == 7 then
+            local count = math.min(7, dlc - 1)
+            for i = 1, count do
+                param_io.name_buf[7 + i] = data[i + 1]
+            end
+            param_io.name_len = 7 + count
+        else
+            param_io.seq = -1
+        end
+        return
+    elseif ftype == 2 then
+        if param_io.seq == seq and param_io.name_len == 14 then
+            local count = math.min(C.PARAM_MAX_NAME_LEN - 14, dlc - 1)
+            for i = 1, count do
+                param_io.name_buf[14 + i] = data[i + 1]
+            end
+            param_io.name_len = 14 + count
+        else
+            param_io.seq = -1
+        end
+        return
+    elseif ftype ~= 3 then
+        param_io.send_reply(seq, C.PARAM_INVALID_VALUE, 0.0)
+        return
     end
 
-    local cur = param:get(entry[1])
+    -- Execute frame (ftype == 3)
+    if dlc ~= 2 and dlc ~= 7 then
+        param_io.seq = -1
+        param_io.send_reply(seq, C.PARAM_INVALID_VALUE, 0.0)
+        return
+    end
+
+    local expected_len = math.floor(data[2] or 0)
+    if param_io.seq ~= seq or expected_len < 1 or expected_len > C.PARAM_MAX_NAME_LEN
+       or param_io.name_len ~= expected_len then
+        param_io.seq = -1
+        param_io.send_reply(seq, C.PARAM_INCOMPLETE, 0.0)
+        return
+    end
+
+    local name = string.char(table.unpack(param_io.name_buf, 1, expected_len))
+    param_io.seq = -1
+
+    if not param or not param.get then
+        param_io.send_reply(seq, C.PARAM_NOT_FOUND, 0.0)
+        return
+    end
+
+    local cur = param:get(name)
     if cur == nil then
-        cur = 0.0
-        status = 0
+        param_io.send_reply(seq, C.PARAM_NOT_FOUND, 0.0)
+        return
     end
 
-    local ok_p, b = pcall(string.pack, "<f", cur)
-    tx_pid_resp[1] = pid
-    if ok_p and b and #b == 4 then
-        tx_pid_resp[2] = status
-        tx_pid_resp[3], tx_pid_resp[4], tx_pid_resp[5], tx_pid_resp[6] = string.byte(b, 1, 4)
-    else
-        tx_pid_resp[2], tx_pid_resp[3], tx_pid_resp[4], tx_pid_resp[5], tx_pid_resp[6] = 0, 0, 0, 0, 0
+    -- GET (2 bytes)
+    if dlc == 2 then
+        param_io.send_reply(seq, C.PARAM_OK, cur)
+        return
     end
-    send_can(C.TX_PID_PARAM, tx_pid_resp)
+
+    -- SET (7 bytes): armed guard on motor direction & servo function outputs
+    if arming:is_armed() and (name:match("^MOT_%d+_DIRECTION$") or name:match("^SERVO%d+_FUNCTION$")) then
+        gcs:send_text(4, "CAN bridge: disarm before changing " .. name)
+        param_io.send_reply(seq, C.PARAM_DISARM_REQUIRED, cur)
+        return
+    end
+
+    local save_flag = data[3] or 1
+    local packed = string.char(data[4], data[5], data[6], data[7])
+    local ok_u, val = pcall(string.unpack, "<f", packed)
+    if not ok_u or type(val) ~= "number" or val ~= val or val == math.huge or val == -math.huge then
+        gcs:send_text(4, "CAN bridge: rejected param " .. name .. " (invalid float)")
+        param_io.send_reply(seq, C.PARAM_INVALID_VALUE, cur)
+        return
+    end
+
+    local write_fn = (save_flag ~= 0 and param.set_and_save) or param.set
+    if not write_fn then
+        param_io.send_reply(seq, C.PARAM_WRITE_FAILED, cur)
+        return
+    end
+
+    local ok_w, res = pcall(write_fn, param, name, val)
+    if not ok_w or res == false then
+        gcs:send_text(3, "CAN bridge: failed to write param " .. name)
+        param_io.send_reply(seq, C.PARAM_WRITE_FAILED, cur)
+        return
+    end
+
+    param_io.refresh_caches(name)
+    local updated = param:get(name)
+    if updated == nil then
+        updated = val
+    end
+    param_io.send_reply(seq, C.PARAM_OK, updated)
 end
 
 -- ==============================================================================
@@ -974,40 +982,11 @@ local function handle_frame(frame, dev)
             end
         end
 
-    -- 7. Get/Set Global Max Thruster Speed Limit (0..100%, saved to MOT_PWM_MIN / MOT_PWM_MAX)
-    elseif rx_id == C.RX_SET_SPEED_LIMIT then
-        on_topside_activity()
-        if dlc >= 1 then
-            save_speed_limit(rx_data[1])
-            gcs:send_text(6, "CAN bridge: global speed limit set & saved to " .. tostring(max_speed_percent) .. "%")
-        end
-        send_u8(C.TX_SET_SPEED_LIMIT, max_speed_percent)
+    -- 7. Unified Generic ArduSub Parameter Get/Set (ID 120 -> 121)
+    elseif rx_id == C.RX_PARAM then
+        param_io.handle(rx_data, dlc)
 
-    -- 8. Get/Set Motor Directions & ESC Port Mapping (ID 130 -> 131)
-    elseif rx_id == C.RX_MOTOR_CONFIG then
-        handle_motor_config(rx_data, dlc)
-
-    -- 9. Get/Set Per-Axis Gains (ID 140 -> 141, 6 bytes: FB, LR, UD, Yaw, Pitch, Roll in 0..100%)
-    elseif rx_id == C.RX_AXIS_GAINS then
-        on_topside_activity()
-        if dlc >= C.CONTROL_DLC then
-            local save_fn = param and (param.set_and_save or param.set) or nil
-            for i = 1, C.CONTROL_DLC do
-                axis_gains[i] = math.max(0, math.min(100, math.floor(rx_data[i])))
-                if save_fn then
-                    -- Store gain + 1 (1..101) so 0% is distinguishable from factory default 0
-                    pcall(save_fn, param, "SCR_USER" .. tostring(i), axis_gains[i] + 1)
-                end
-            end
-            gcs:send_text(6, "CAN bridge: axis gains updated & saved")
-        end
-        send_can(C.TX_AXIS_GAINS, axis_gains)
-
-    -- 10. Get/Set Indexed Attitude & Depth Hold PID Parameter (ID 150 -> 151)
-    elseif rx_id == C.RX_PID_PARAM then
-        handle_pid_param(rx_data, dlc)
-
-    -- 11. Direct Motor Test (Bench Thruster Test)
+    -- 8. Direct Motor Test (Bench Thruster Test)
     elseif rx_id == C.RX_TEST_MOTOR then
         on_topside_activity()
         if dlc == C.MOTOR_TEST_DLC then
@@ -1065,6 +1044,7 @@ local function update_body()
             return 1000 -- Retry every 1000ms until a CAN driver is ready
         end
         init_motor_channels()
+        refresh_motor_channels_from_params()
         init_rc_channels()
         init_axis_gains()
         init_speed_limit()

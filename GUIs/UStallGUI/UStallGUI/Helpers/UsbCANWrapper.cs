@@ -2,6 +2,8 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO.Ports;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace UStallGUI.Helpers
@@ -9,14 +11,45 @@ namespace UStallGUI.Helpers
     public readonly record struct ImuAttitudeSample(double RollDeg, double PitchDeg, double YawDeg, bool AhrsHealthy);
     public readonly record struct ImuVectorSample(double X, double Y, double Z);
 
+    public enum PixhawkParamStatus : byte
+    {
+        NotFound = 0,
+        Ok = 1,
+        InvalidValue = 2,
+        WriteFailed = 3,
+        DisarmRequired = 4,
+        Incomplete = 5,
+        Timeout = 254,
+        NotConnected = 255
+    }
+
+    public readonly record struct PixhawkParamResult(bool Ok, float Value, PixhawkParamStatus Status)
+    {
+        public string StatusMessage => Status switch
+        {
+            PixhawkParamStatus.Ok => "OK",
+            PixhawkParamStatus.NotFound => "parameter not found on Pixhawk",
+            PixhawkParamStatus.InvalidValue => "invalid parameter name or float value",
+            PixhawkParamStatus.WriteFailed => "Pixhawk rejected parameter write",
+            PixhawkParamStatus.DisarmRequired => "disarm thrusters before changing this parameter",
+            PixhawkParamStatus.Incomplete => "incomplete CAN parameter transfer",
+            PixhawkParamStatus.Timeout => "timed out waiting for Pixhawk response",
+            PixhawkParamStatus.NotConnected => "USB-CAN adapter not connected",
+            _ => $"error code {(byte)Status}"
+        };
+    }
+
     public class UsbCANWrapper
     {
         private const CanusbSpeed Speed = CanusbSpeed.CANUSB_SPEED_125000;
+        private const int MaxParamNameLength = 16;
         private static readonly byte[] HeartbeatAckPayload = new byte[] { 2 };
 
         private readonly object _txLock = new();
         private readonly object _rxLock = new();
         private readonly object _cbLock = new();
+        private readonly SemaphoreSlim _paramLock = new(1, 1);
+        private byte _paramSeq = 0;
         private readonly List<byte> _rxBuffer = new();
         private readonly Dictionary<ushort, Action<ushort, byte[]>> _callbacks = new();
 
@@ -219,6 +252,102 @@ namespace UStallGUI.Helpers
             bool ok = resp.Length > 0;
             Log(ok ? "Health response received within timeout." : "Health response not received within timeout.");
             return ok;
+        }
+
+        /// <summary>
+        /// Reads any ArduSub parameter by name (1..16 ASCII chars) over the unified CAN parameter protocol (ID 120 -> 121).
+        /// </summary>
+        public Task<PixhawkParamResult> GetParamAsync(string paramName, int timeoutMs = 400) =>
+            ExecuteParamAsync(paramName, isSet: false, value: 0f, saveToFlash: false, timeoutMs);
+
+        /// <summary>
+        /// Writes any ArduSub parameter by name (1..16 ASCII chars) over the unified CAN parameter protocol (ID 120 -> 121)
+        /// and returns whether it succeeded along with the confirmed live value from Pixhawk.
+        /// </summary>
+        public Task<PixhawkParamResult> SetParamAsync(string paramName, float value, bool saveToFlash = true, int timeoutMs = 400) =>
+            ExecuteParamAsync(paramName, isSet: true, value, saveToFlash, timeoutMs);
+
+        private async Task<PixhawkParamResult> ExecuteParamAsync(
+            string paramName,
+            bool isSet,
+            float value,
+            bool saveToFlash,
+            int timeoutMs)
+        {
+            if (!IsOpen)
+                return new PixhawkParamResult(false, 0f, PixhawkParamStatus.NotConnected);
+
+            string normalized = (paramName ?? string.Empty).Trim().ToUpperInvariant();
+            if (normalized.Length == 0 || normalized.Length > MaxParamNameLength)
+                return new PixhawkParamResult(false, 0f, PixhawkParamStatus.InvalidValue);
+
+            foreach (char c in normalized)
+            {
+                if (c < 0x20 || c > 0x7E)
+                    return new PixhawkParamResult(false, 0f, PixhawkParamStatus.InvalidValue);
+            }
+
+            if (isSet && !float.IsFinite(value))
+                return new PixhawkParamResult(false, 0f, PixhawkParamStatus.InvalidValue);
+
+            byte[] nameBytes = Encoding.ASCII.GetBytes(normalized);
+
+            await _paramLock.WaitAsync();
+            try
+            {
+                if (!IsOpen)
+                    return new PixhawkParamResult(false, 0f, PixhawkParamStatus.NotConnected);
+
+                byte seq = (byte)(_paramSeq++ & 0x0F);
+
+                // Send 1..3 name chunks (up to 7 ASCII bytes per CAN frame)
+                for (int offset = 0, chunkIdx = 0; offset < nameBytes.Length; offset += 7, chunkIdx++)
+                {
+                    int len = Math.Min(7, nameBytes.Length - offset);
+                    byte[] chunkFrame = new byte[1 + len];
+                    chunkFrame[0] = (byte)((seq << 4) | chunkIdx);
+                    Buffer.BlockCopy(nameBytes, offset, chunkFrame, 1, len);
+                    if (!SendFrame((ushort)SendAddressesControlUnit.Param, chunkFrame))
+                        return new PixhawkParamResult(false, 0f, PixhawkParamStatus.NotConnected);
+                }
+
+                // Send Execute frame (ftype = 3): GET = 2 B, SET = 7 B
+                byte[] execFrame;
+                if (isSet)
+                {
+                    execFrame = new byte[7];
+                    execFrame[0] = (byte)((seq << 4) | 0x03);
+                    execFrame[1] = (byte)nameBytes.Length;
+                    execFrame[2] = (byte)(saveToFlash ? 1 : 0);
+                    BinaryPrimitives.WriteSingleLittleEndian(execFrame.AsSpan(3, 4), value);
+                }
+                else
+                {
+                    execFrame = new byte[]
+                    {
+                        (byte)((seq << 4) | 0x03),
+                        (byte)nameBytes.Length
+                    };
+                }
+
+                byte[] resp = await SendAndWaitForResponseAsync(
+                    (ushort)SendAddressesControlUnit.Param,
+                    (ushort)RecieveAddressesControlUnit.Param,
+                    execFrame,
+                    timeoutMs,
+                    data => data.Length >= 6 && data[0] == seq);
+
+                if (resp.Length < 6)
+                    return new PixhawkParamResult(false, 0f, PixhawkParamStatus.Timeout);
+
+                var status = (PixhawkParamStatus)resp[1];
+                float confirmed = BinaryPrimitives.ReadSingleLittleEndian(resp.AsSpan(2, 4));
+                return new PixhawkParamResult(status == PixhawkParamStatus.Ok, confirmed, status);
+            }
+            finally
+            {
+                _paramLock.Release();
+            }
         }
 
         private void SerialPortDataRecievedEventHandler(object sender, SerialDataReceivedEventArgs e)

@@ -141,6 +141,43 @@
             </Grid>
         </GroupBox>
 
+        <GroupBox Margin="0,0,0,5" Header="Parameter Change">
+            <Grid Margin="2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <Label Grid.Row="0" Grid.Column="0" Content="Parameter:" VerticalAlignment="Center" />
+                <TextBox Grid.Row="0" Grid.Column="1" Grid.ColumnSpan="2" Margin="4" Height="24"
+                         Background="AliceBlue" VerticalContentAlignment="Center"
+                         Text="{Binding ParamNameText, UpdateSourceTrigger=PropertyChanged}"
+                         ToolTip="ArduSub parameter name (max 16 chars, e.g. MOT_SAFE_DISARM, BARO_PROBE_EXT, ATC_ANG_RLL_P)." />
+
+                <Label Grid.Row="1" Grid.Column="0" Content="Value:" VerticalAlignment="Center" />
+                <TextBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="4" Height="24"
+                         Background="AliceBlue" VerticalContentAlignment="Center"
+                         Text="{Binding ParamValueText, UpdateSourceTrigger=PropertyChanged}"
+                         ToolTip="Numeric parameter value (integer or float)." />
+
+                <CheckBox Grid.Row="2" Grid.Column="0" Margin="5,4" VerticalAlignment="Center"
+                          Content="Save to Flash" IsChecked="{Binding ParamSaveToFlash, Mode=TwoWay}"
+                          ToolTip="When checked, persists the parameter to Pixhawk EEPROM/Flash across reboots. Uncheck for RAM-only test changes." />
+                <Button Grid.Row="2" Grid.Column="1" Margin="4" Height="24" Content="Read"
+                        Command="{Binding ReadParam_Command}" IsEnabled="{Binding ParamOp_Enabled}"
+                        ToolTip="Read the current value of this parameter from Pixhawk." />
+                <Button Grid.Row="2" Grid.Column="2" Margin="4" Height="24" Content="Write" FontWeight="SemiBold"
+                        Command="{Binding WriteParam_Command}" IsEnabled="{Binding ParamOp_Enabled}"
+                        ToolTip="Write this value to Pixhawk and verify the response." />
+            </Grid>
+        </GroupBox>
+
         <GroupBox Header="PID Tuning (Attitude &amp; Depth Hold)">
             <StackPanel Margin="4">
                 <!-- Sync Controls -->

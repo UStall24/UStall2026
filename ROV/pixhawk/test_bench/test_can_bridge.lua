@@ -227,19 +227,55 @@ run_case("DroneCAN Extended 29-bit & Error Frame Filtering", function()
     assert_eq(#CAN.dev1.tx_queue, 0, "All filtered out")
 end)
 
-run_case("Arm in Requested Mode & Global Speed Limit (ID 60 [19], 120)", function()
-    CAN.dev1:push_rx(120, {50})
+local function param_get(name, seq)
+    seq = (seq or 0) % 16
+    local len = #name
+    local idx = 0
+    for offset = 1, len, 7 do
+        local payload = { (seq * 16) + idx }
+        for i = offset, math.min(offset + 6, len) do
+            payload[#payload + 1] = string.byte(name, i)
+        end
+        CAN.dev1:push_rx(120, payload)
+        idx = idx + 1
+    end
+    CAN.dev1:push_rx(120, { (seq * 16) + 3, len })
     update()
     local f = table.remove(CAN.dev1.tx_queue, 1)
-    assert_true(f ~= nil and f:id_signed() == 121 and f:data(0) == 50, "Speed limit echo 50%")
-    assert_eq(param:get("MOT_PWM_MIN"), 1300, "MOT_PWM_MIN saved to 1300")
-    assert_eq(param:get("MOT_PWM_MAX"), 1700, "MOT_PWM_MAX saved to 1700")
+    assert_true(f ~= nil and f:id_signed() == 121 and f:dlc() == 6, "Expected 6-byte TX_PARAM (121)")
+    local v = string.unpack("<f", string.char(f:data(2), f:data(3), f:data(4), f:data(5)))
+    return f:data(0), f:data(1), v
+end
 
-    -- Empty Get returns persisted 50%
-    CAN.dev1:push_rx(120, {})
+local function param_set(name, val, save, seq)
+    seq = (seq or 0) % 16
+    local len = #name
+    local idx = 0
+    for offset = 1, len, 7 do
+        local payload = { (seq * 16) + idx }
+        for i = offset, math.min(offset + 6, len) do
+            payload[#payload + 1] = string.byte(name, i)
+        end
+        CAN.dev1:push_rx(120, payload)
+        idx = idx + 1
+    end
+    local b = string.pack("<f", val)
+    local b1, b2, b3, b4 = string.byte(b, 1, 4)
+    CAN.dev1:push_rx(120, { (seq * 16) + 3, len, (save == 0) and 0 or 1, b1, b2, b3, b4 })
     update()
-    local fg = table.remove(CAN.dev1.tx_queue, 1)
-    assert_true(fg ~= nil and fg:id_signed() == 121 and fg:data(0) == 50, "Speed limit Get returns 50%")
+    local f = table.remove(CAN.dev1.tx_queue, 1)
+    assert_true(f ~= nil and f:id_signed() == 121 and f:dlc() == 6, "Expected 6-byte TX_PARAM (121)")
+    local v = string.unpack("<f", string.char(f:data(2), f:data(3), f:data(4), f:data(5)))
+    return f:data(0), f:data(1), v
+end
+
+run_case("Arm in Requested Mode & Global Speed Limit (ID 60 [19], Unified Param 120)", function()
+    local _, st1, v1 = param_set("MOT_PWM_MIN", 1300, 1, 1)
+    local _, st2, v2 = param_set("MOT_PWM_MAX", 1700, 1, 2)
+    assert_eq(st1, 1, "MOT_PWM_MIN OK")
+    assert_eq(st2, 1, "MOT_PWM_MAX OK")
+    assert_eq(math.floor(v1 + 0.5), 1300, "MOT_PWM_MIN saved to 1300")
+    assert_eq(math.floor(v2 + 0.5), 1700, "MOT_PWM_MAX saved to 1700")
 
     -- Bench motor test (ID 170) is scaled by 50% (1900 -> 1700)
     CAN.dev1:push_rx(170, {255, 128, 128, 128, 128, 128, 50})
@@ -262,17 +298,15 @@ run_case("Arm in Requested Mode & Global Speed Limit (ID 60 [19], 120)", functio
     assert_eq(rc:get_channel(6).override_pwm, 1100, "RC6 full range (global cap via MOT_PWM_MIN)")
 
     -- 0% speed limit saves valid MOT_PWM_MIN=1499 / MOT_PWM_MAX=1501 and neutralizes RC
-    CAN.dev1:push_rx(120, {0})
-    update()
-    assert_eq(param:get("MOT_PWM_MIN"), 1499, "MOT_PWM_MIN at 0% is 1499")
-    assert_eq(param:get("MOT_PWM_MAX"), 1501, "MOT_PWM_MAX at 0% is 1501")
+    param_set("MOT_PWM_MIN", 1499, 1, 3)
+    param_set("MOT_PWM_MAX", 1501, 1, 4)
     CAN.dev1:push_rx(90, {255, 0, 127, 127, 127, 127})
     update()
     assert_eq(rc:get_channel(5).override_pwm, 1500, "RC5 at 0% is neutral 1500")
 
     -- Restore speed limit to 100% for subsequent tests (shared Lua state)
-    CAN.dev1:push_rx(120, {100})
-    update()
+    param_set("MOT_PWM_MIN", 1100, 1, 5)
+    param_set("MOT_PWM_MAX", 1900, 1, 6)
 end)
 
 run_case("Emergency Disarm Cancels Active Motor Test (ID 70)", function()
@@ -295,7 +329,7 @@ run_case("Emergency Disarm Cancels Active Motor Test (ID 70)", function()
 end)
 
 run_case("Empty Cycle Time Frame Ignores Stale Buffer (ID 160)", function()
-    CAN.dev1:push_rx(120, {50})
+    CAN.dev1:push_rx(40, {50})
     update()
     CAN.dev1.tx_queue = {}
 
@@ -306,37 +340,31 @@ run_case("Empty Cycle Time Frame Ignores Stale Buffer (ID 160)", function()
     assert_true(f ~= nil and f:id_signed() == 161 and f:data(0) == 10)
 end)
 
-run_case("Motor Config Directions & ESC Port Mapping (ID 130 -> 131)", function()
-    -- Reverse M1 & M4 (mask=9), swap M1/M2 ports
-    CAN.dev1:push_rx(130, {9, 2, 1, 3, 4, 5, 6})
-    update()
-    local f = table.remove(CAN.dev1.tx_queue, 1)
-    assert_true(f ~= nil and f:id_signed() == 131 and f:dlc() == 7)
-    assert_eq(f:data(0), 9, "dir_mask")
-    assert_eq(f:data(1), 2, "M1 -> SERVO2")
-    assert_eq(f:data(2), 1, "M2 -> SERVO1")
+run_case("Motor Config Directions & ESC Port Mapping (Unified Param 120 -> 121)", function()
+    local _, st1 = param_set("MOT_1_DIRECTION", -1, 1, 1)
+    local _, st2 = param_set("SERVO2_FUNCTION", 33, 1, 2)
+    local _, st3 = param_set("SERVO1_FUNCTION", 34, 1, 3)
+    assert_eq(st1, 1)
+    assert_eq(st2, 1)
+    assert_eq(st3, 1)
     assert_eq(param:get("MOT_1_DIRECTION"), -1)
     assert_eq(param:get("SERVO2_FUNCTION"), 33)
 
-    -- Writes while armed must be rejected and echo existing config
+    -- Writes while armed must return DISARM_REQUIRED (4)
     CAN.dev1:push_rx(60, {0})
     update()
     CAN.dev1.tx_queue = {}
-    CAN.dev1:push_rx(130, {0, 1, 2, 3, 4, 5, 6})
-    update()
-    local f2 = table.remove(CAN.dev1.tx_queue, 1)
-    assert_true(f2 ~= nil and f2:id_signed() == 131 and f2:dlc() == 7)
-    assert_eq(f2:data(0), 9, "dir_mask unchanged while armed")
-    assert_eq(f2:data(1), 2, "M1 port unchanged while armed")
+    local _, st_arm, v_arm = param_set("MOT_1_DIRECTION", 1, 1, 4)
+    assert_eq(st_arm, 4, "MOT_1_DIRECTION rejected while armed")
+    assert_eq(math.floor(v_arm), -1, "MOT_1_DIRECTION unchanged while armed")
 end)
 
-run_case("Per-Axis Gains Scaling & Persistence (ID 140 -> 141)", function()
-    CAN.dev1:push_rx(140, {50, 25, 100, 50, 0, 100})
-    update()
-    local f = table.remove(CAN.dev1.tx_queue, 1)
-    assert_true(f ~= nil and f:id_signed() == 141 and f:dlc() == 6)
-    assert_eq(f:data(0), 50)
-    assert_eq(f:data(1), 25)
+run_case("Per-Axis Gains Scaling & Persistence (Unified Param 120 -> 121)", function()
+    local gains = {50, 25, 100, 50, 0, 100}
+    for i = 1, 6 do
+        local _, st = param_set("SCR_USER" .. tostring(i), gains[i] + 1, 1, i)
+        assert_eq(st, 1)
+    end
     assert_eq(param:get("SCR_USER1"), 51, "SCR_USER1 saved as gain+1")
     assert_eq(param:get("SCR_USER5"), 1, "SCR_USER5 saved 0% as 1")
 
@@ -397,42 +425,28 @@ run_case("Rapid Flight Mode Switching & Arm Guard During Motor Test", function()
     assert_eq(vehicle:get_mode(), 19, "Stays in MANUAL during motor test")
 end)
 
-run_case("Attitude & Depth Hold PID Get/Set & Validation (ID 150 -> 151)", function()
-    -- GET ATC_RAT_RLL_P (id=2, default 0.135)
-    CAN.dev1:push_rx(150, {2})
-    update()
-    local f = table.remove(CAN.dev1.tx_queue, 1)
-    assert_true(f ~= nil and f:id_signed() == 151 and f:dlc() == 6, "Expected 6-byte ID 151")
-    assert_eq(f:data(0), 2, "param_id")
-    assert_eq(f:data(1), 1, "GET OK")
-    local v = string.unpack("<f", string.char(f:data(2), f:data(3), f:data(4), f:data(5)))
+run_case("Unified Generic Parameter Protocol & Validation (ID 120 -> 121)", function()
+    -- GET ATC_RAT_RLL_P (default 0.135)
+    local seq, st, v = param_get("ATC_RAT_RLL_P", 1)
+    assert_eq(seq, 1)
+    assert_eq(st, 1, "GET OK")
     assert_true(math.abs(v - 0.135) < 1e-5, "ATC_RAT_RLL_P default 0.135")
 
-    -- SET PSC_D_VEL_P (id=17) to 10.25
-    local b = string.pack("<f", 10.25)
-    local b1, b2, b3, b4 = string.byte(b, 1, 4)
-    CAN.dev1:push_rx(150, {17, 1, b1, b2, b3, b4})
-    update()
-    local f2 = table.remove(CAN.dev1.tx_queue, 1)
-    assert_true(f2 ~= nil and f2:id_signed() == 151 and f2:data(0) == 17 and f2:data(1) == 1, "SET OK")
-    local v2 = string.unpack("<f", string.char(f2:data(2), f2:data(3), f2:data(4), f2:data(5)))
-    assert_true(math.abs(v2 - 10.25) < 1e-5, "PSC_D_VEL_P updated to 10.25")
-    assert_true(math.abs(param:get("PSC_D_VEL_P") - 10.25) < 1e-5)
+    -- SET 16-char arbitrary param (RAM only, save=0)
+    local _, st2, v2 = param_set("AHRS_ORIENTATION", 0, 0, 2)
+    assert_eq(st2, 1, "SET 16-char param OK")
+    assert_eq(math.floor(v2 + 0.5), 0)
+    assert_eq(param.last_write_saved, false, "save=0 uses param:set")
 
-    -- Reject out-of-range value (99.0 for id=2, max 2.0)
-    local b_bad = string.pack("<f", 99.0)
-    local x1, x2, x3, x4 = string.byte(b_bad, 1, 4)
-    CAN.dev1:push_rx(150, {2, 1, x1, x2, x3, x4})
-    update()
-    local f3 = table.remove(CAN.dev1.tx_queue, 1)
-    assert_true(f3 ~= nil and f3:data(1) == 0, "Out-of-range rejected")
-    assert_true(math.abs(param:get("ATC_RAT_RLL_P") - 0.135) < 1e-5, "Value preserved")
+    -- SET PSC_D_VEL_P = 10.25 (Flash, save=1)
+    local _, st3, v3 = param_set("PSC_D_VEL_P", 10.25, 1, 3)
+    assert_eq(st3, 1, "SET OK")
+    assert_true(math.abs(v3 - 10.25) < 1e-5)
+    assert_eq(param.last_write_saved, true, "save=1 uses param:set_and_save")
 
-    -- Reject unknown param_id (99)
-    CAN.dev1:push_rx(150, {99})
-    update()
-    local f4 = table.remove(CAN.dev1.tx_queue, 1)
-    assert_true(f4 ~= nil and f4:data(0) == 99 and f4:data(1) == 0, "Unknown param_id rejected")
+    -- Reject unknown parameter (NOT_FOUND = 0)
+    local _, st4 = param_get("DOES_NOT_EXIST", 4)
+    assert_eq(st4, 0, "Unknown param rejected with NOT_FOUND (0)")
 end)
 
 run_case("AHRS IMU Telemetry Streaming (ID 180 -> 181..184)", function()

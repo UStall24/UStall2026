@@ -199,6 +199,36 @@ namespace UStallGUI.ViewModel
             }
         }
 
+        private async Task<bool> PullMotorConfigAsync()
+        {
+            bool allOk = true;
+            for (int m = 0; m < 6; m++)
+            {
+                var dirRes = await can.GetParamAsync($"MOT_{m + 1}_DIRECTION", 400);
+                if (dirRes.Ok)
+                    Thrusters[m].IsReversed = dirRes.Value < 0f;
+                else
+                    allOk = false;
+            }
+
+            for (int port = 1; port <= 6; port++)
+            {
+                var fnRes = await can.GetParamAsync($"SERVO{port}_FUNCTION", 400);
+                if (fnRes.Ok)
+                {
+                    int fn = (int)Math.Round(fnRes.Value);
+                    if (fn >= 33 && fn <= 38)
+                        Thrusters[fn - 33].SelectedPortIndex = port - 1;
+                }
+                else
+                {
+                    allOk = false;
+                }
+            }
+
+            return allOk;
+        }
+
         public async Task PullFromPixhawkAsync()
         {
             if (can == null || !can.IsOpen)
@@ -210,51 +240,40 @@ namespace UStallGUI.ViewModel
             ConfigSync_Enabled = false;
             try
             {
-                var motorResp = await can.SendAndWaitForResponseAsync(
-                    (ushort)SendAddressesControlUnit.MotorConfig,
-                    (ushort)RecieveAddressesControlUnit.MotorConfig,
-                    Array.Empty<byte>(),
-                    500);
+                bool motorOk = await PullMotorConfigAsync();
 
-                bool motorOk = motorResp.Length >= 7;
-                if (motorOk)
+                int[] gains = new int[6];
+                bool gainOk = true;
+                for (int i = 0; i < 6; i++)
                 {
-                    byte dirMask = motorResp[0];
-                    for (int m = 0; m < 6; m++)
+                    var gRes = await can.GetParamAsync($"SCR_USER{i + 1}", 400);
+                    if (gRes.Ok)
                     {
-                        Thrusters[m].IsReversed = ((dirMask >> m) & 1) == 1;
-                        int port = motorResp[m + 1];
-                        if (port >= 1 && port <= 6)
-                            Thrusters[m].SelectedPortIndex = port - 1;
+                        int raw = (int)Math.Round(gRes.Value);
+                        gains[i] = (raw >= 1 && raw <= 101) ? Math.Clamp(raw - 1, 0, 100) : 100;
+                    }
+                    else
+                    {
+                        gainOk = false;
                     }
                 }
 
-                var gainResp = await can.SendAndWaitForResponseAsync(
-                    (ushort)SendAddressesControlUnit.AxisGains,
-                    (ushort)RecieveAddressesControlUnit.AxisGains,
-                    Array.Empty<byte>(),
-                    500);
-
-                bool gainOk = gainResp.Length >= 6;
                 if (gainOk)
                 {
-                    GainForward = gainResp[0];
-                    GainLateral = gainResp[1];
-                    GainHeave = gainResp[2];
-                    GainYaw = gainResp[3];
-                    GainPitch = gainResp[4];
-                    GainRoll = gainResp[5];
+                    GainForward = gains[0];
+                    GainLateral = gains[1];
+                    GainHeave = gains[2];
+                    GainYaw = gains[3];
+                    GainPitch = gains[4];
+                    GainRoll = gains[5];
                 }
 
-                var speedResp = await can.SendAndWaitForResponseAsync(
-                    (ushort)SendAddressesControlUnit.SetSpeedLimit,
-                    (ushort)RecieveAddressesControlUnit.SetSpeedLimit,
-                    Array.Empty<byte>(),
-                    500);
-
-                if (speedResp.Length > 0)
+                var minRes = await can.GetParamAsync("MOT_PWM_MIN", 400);
+                var maxRes = await can.GetParamAsync("MOT_PWM_MAX", 400);
+                if (minRes.Ok && maxRes.Ok)
                 {
-                    SetupHandlerViewModel.Instance?.SyncSpeedLimitFromPixhawk(speedResp[0]);
+                    int pct = SetupHandlerViewModel.ComputeSpeedLimitPercent(minRes.Value, maxRes.Value);
+                    SetupHandlerViewModel.Instance?.SyncSpeedLimitFromPixhawk(pct);
                 }
 
                 if (motorOk && gainOk)
@@ -295,67 +314,61 @@ namespace UStallGUI.ViewModel
             ConfigSync_Enabled = false;
             try
             {
-                byte dirMask = 0;
-                byte[] motorPayload = new byte[7];
+                bool motorOk = true;
+                bool disarmRequired = false;
+
                 for (int m = 0; m < 6; m++)
                 {
-                    if (Thrusters[m].IsReversed)
-                        dirMask |= (byte)(1 << m);
-                    motorPayload[m + 1] = (byte)(Thrusters[m].SelectedPortIndex + 1);
-                }
-                motorPayload[0] = dirMask;
-
-                var motorResp = await can.SendAndWaitForResponseAsync(
-                    (ushort)SendAddressesControlUnit.MotorConfig,
-                    (ushort)RecieveAddressesControlUnit.MotorConfig,
-                    motorPayload,
-                    600);
-
-                byte[] gainPayload =
-                {
-                    (byte)GainForward,
-                    (byte)GainLateral,
-                    (byte)GainHeave,
-                    (byte)GainYaw,
-                    (byte)GainPitch,
-                    (byte)GainRoll
-                };
-
-                var gainResp = await can.SendAndWaitForResponseAsync(
-                    (ushort)SendAddressesControlUnit.AxisGains,
-                    (ushort)RecieveAddressesControlUnit.AxisGains,
-                    gainPayload,
-                    500);
-
-                bool motorMatched = motorResp.Length >= 7;
-                if (motorMatched)
-                {
-                    for (int i = 0; i < 7; i++)
+                    float dirVal = Thrusters[m].IsReversed ? -1f : 1f;
+                    var res = await can.SetParamAsync($"MOT_{m + 1}_DIRECTION", dirVal, saveToFlash: true, 400);
+                    if (!res.Ok)
                     {
-                        if (motorResp[i] != motorPayload[i])
+                        motorOk = false;
+                        if (res.Status == PixhawkParamStatus.DisarmRequired)
                         {
-                            motorMatched = false;
+                            disarmRequired = true;
                             break;
                         }
                     }
+                }
 
-                    if (!motorMatched)
+                if (!disarmRequired)
+                {
+                    for (int m = 0; m < 6; m++)
                     {
-                        // Sync UI back to actual Pixhawk motor config (e.g. write rejected while armed)
-                        byte actualMask = motorResp[0];
-                        for (int m = 0; m < 6; m++)
+                        int port = Thrusters[m].SelectedPortIndex + 1;
+                        var res = await can.SetParamAsync($"SERVO{port}_FUNCTION", 32 + m + 1, saveToFlash: true, 400);
+                        if (!res.Ok)
                         {
-                            Thrusters[m].IsReversed = ((actualMask >> m) & 1) == 1;
-                            int port = motorResp[m + 1];
-                            if (port >= 1 && port <= 6)
-                                Thrusters[m].SelectedPortIndex = port - 1;
+                            motorOk = false;
+                            if (res.Status == PixhawkParamStatus.DisarmRequired)
+                            {
+                                disarmRequired = true;
+                                break;
+                            }
                         }
                     }
                 }
 
-                if (motorMatched && gainResp.Length >= 6)
+                if (disarmRequired)
+                {
+                    // Sync UI back to actual Pixhawk motor config when rejected while armed
+                    await PullMotorConfigAsync();
+                }
+
+                int[] gainValues = { GainForward, GainLateral, GainHeave, GainYaw, GainPitch, GainRoll };
+                bool gainOk = true;
+                for (int i = 0; i < 6; i++)
+                {
+                    // Store gain + 1 (1..101) so 0% is distinguishable from factory default 0
+                    var res = await can.SetParamAsync($"SCR_USER{i + 1}", Math.Clamp(gainValues[i], 0, 100) + 1, saveToFlash: true, 400);
+                    if (!res.Ok)
+                        gainOk = false;
+                }
+
+                if (motorOk && gainOk)
                     MainWindowViewModel.Instance.LogToControlBox("Applied thruster directions, ESC ports, and axis gains to Pixhawk (saved to params).");
-                else if (motorResp.Length >= 7 && !motorMatched && gainResp.Length >= 6)
+                else if (disarmRequired && gainOk)
                     MainWindowViewModel.Instance.LogToControlBox("Axis gains saved, but Pixhawk rejected motor direction/port changes (disarm thrusters first).");
                 else
                     MainWindowViewModel.Instance.LogToControlBox("Apply to Pixhawk incomplete or timed out.");

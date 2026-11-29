@@ -22,7 +22,7 @@ This directory contains the translation layer, test bench, and configuration doc
 |   (CAN_P2_DRIVER=2, CAN_D2_PROTOCOL=12, CAN_P2_BITRATE=125k) |
 |   |                                                          |
 |   v                                                          |
-| Lua Script: /APM/scripts/can_bridge.lua (v1.6)               |
+| Lua Script: /APM/scripts/can_bridge.lua (v1.7)               |
 |   - Auto-detects active CAN port (CAN 1 or CAN 2)            |
 |   - Zero-allocation high-frequency CAN parsing (100 Hz)      |
 |   - Auto-detects ArduSub RCMAP parameters dynamically        |
@@ -157,7 +157,7 @@ Place `can_bridge.lua` on the Pixhawk's micro-SD card at:
 
 Reboot the Pixhawk. Monitor the GCS (QGroundControl / Mission Planner) message window for:
 ```
-ROV CAN bridge v1.6 loaded
+ROV CAN bridge v1.7 loaded
 CAN bridge: driver ready on CAN1 (buffer 25)
 ```
 
@@ -178,10 +178,7 @@ All communication uses **11-bit standard CAN frames** at **125 kbps** between th
 | **Drive (Manual)** | `90` | — | `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `MANUAL` (mode `19`) for direct open-loop control and updates RC overrides. |
 | **Drive (Stabilize)** | `100` | — | `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `STABILIZE` (mode `0`) and updates RC overrides (`1100..1900 µs`). |
 | **Drive (Depth Hold)** | `110` | — | `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `ALT_HOLD` (mode `2`) for automatic depth + attitude hold and updates RC overrides. |
-| **Speed Limit (Get/Set)** | `120` | `121` | Empty (`0 B`) = Get; `1 B`: `[percent]` (`0..100`) = Set | `[percent]` | Reads or saves global max thruster speed limit (`0..100%`) to `MOT_PWM_MIN` / `MOT_PWM_MAX` (`1500 ± round(400 * pct / 100)`) via `param:set_and_save`, capping all flight modes, stabilization, auto-surface, and bench motor tests across reboots. |
-| **Motor Config (Get/Set)** | `130` | `131` | Empty (`0 B`) = Get; `7 B`: `[dir_mask, out_m1..out_m6]` = Set | `7 B`: `[dir_mask, out_m1..out_m6]` | Reads or saves `MOT_1..6_DIRECTION` (`dir_mask` bits `0..5`: `1` = reversed `-1`) and `SERVO1..6_FUNCTION` (`out_m1..out_m6` = unique `1..6`) via `param:set_and_save`. |
-| **Axis Gains (Get/Set)** | `140` | `141` | Empty (`0 B`) = Get; `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` (`0..100`) = Set | `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | Reads or saves per-axis pilot RC scaling (`0..100%`) to `SCR_USER1..6` (`gain + 1`). |
-| **PID Parameter (Get/Set)** | `150` | `151` | `1 B`: `[param_id]` = Get; `6 B`: `[param_id, save_flag, float32_le]` = Set | `6 B`: `[param_id, status, float32_le]` | Reads or saves indexed Attitude (`ATC_ANG_*`, `ATC_RAT_*`) and Depth Hold (`PSC_D_*`) PID parameters (`param_id` `1..22`) via `param:set_and_save` / `param:set` with range validation. |
+| **Parameter (Get/Set)** | `120` | `121` | Chunked (2–4 frames): `[(seq<<4)\|chunk, name_bytes]` + Execute `[(seq<<4)\|3, name_len]` (Get) or `[(seq<<4)\|3, name_len, save_flag, float32_le]` (Set) | `6 B`: `[seq, status, float32_le]` | Unified generic Get/Set for **any** ArduSub parameter (up to 16-char ASCII name) via `param:get` / `param:set` / `param:set_and_save`. Used for Speed Limit (`MOT_PWM_MIN/MAX`), Motor Config (`MOT_1..6_DIRECTION`, `SERVO1..6_FUNCTION`, blocked while armed), Axis Gains (`SCR_USER1..6`), PIDs (`ATC_*`, `PSC_D_*`), and arbitrary parameters from the Pixhawk Setup tab. Automatically refreshes bridge caches on write. Status: `1`=OK, `0`=NotFound, `2`=InvalidValue, `3`=WriteFailed, `4`=DisarmRequired, `5`=Incomplete. |
 | **Update Cycle Time** | `160` | `161` | `1 B`: `[ms]` (`5..100`) | `[ms]` | Updates the Lua bridge loop interval in milliseconds (default `10 ms`). |
 | **Bench Motor Test** | `170` | `171` | `7 B`: `[M1..M6, dur_10ms]` | `[1]` = Done, `[0]` = Busy/Err | Temporarily switches to `MANUAL` (`19`), pulses selected motor PWM (respecting `SERVO1..6_FUNCTION` port mapping and `MOT_1..6_DIRECTION`) for `dur_10ms * 10 ms` (max `2000 ms`), then restores neutral (`1500 µs`) and prior arm/mode state. |
 | **IMU Stream Config (Get/Set)** | `180` | `181` | Empty (`0 B`) = Get; `2 B`: `[rate_hz, mask]` (`0..25 Hz`, `mask` bits: `0`=Att, `1`=Gyro, `2`=Accel) | `2 B`: `[rate_hz, mask]` | Configures periodic AHRS IMU telemetry streaming (`0 Hz` disables streaming; paused automatically during bench motor tests). |
@@ -268,10 +265,10 @@ lua ROV/pixhawk/test_bench/test_can_bridge.lua
 25. **Empty Cycle Time Frame Guard (ID 160):** Verifies a 0-byte `ID 160` frame does not read stale data from the reusable RX buffer.
 26. **External Arm Timer Reset:** Verifies arming from GCS cleanly initializes watchdog and heartbeat timers without immediate false triggers.
 27. **External Disarm Cancels Active Motor Test:** Verifies an external GCS disarm mid-test neutralizes motor outputs and cancels pending completion.
-28. **Motor Config Directions & ESC Port Mapping (ID 130 -> 131):** Verifies live Get/Set of `MOT_1..6_DIRECTION` and `SERVO1..6_FUNCTION`, remapped motor test routing, and duplicate-port rejection.
-29. **Per-Axis Gains Get/Set & Combined Scaling (ID 140 -> 141):** Verifies per-axis RC gain scaling (`0–100%`) and multiplicative combination with global speed limit.
+28. **Motor Config Directions & ESC Port Mapping (Unified Param `120 -> 121`):** Verifies live Get/Set of `MOT_1..6_DIRECTION` and `SERVO1..6_FUNCTION`, remapped motor test routing, and armed write rejection (`DISARM_REQUIRED`).
+29. **Per-Axis Gains Get/Set & Combined Scaling (Unified Param `120 -> 121`):** Verifies per-axis RC gain scaling (`0–100%`) via `SCR_USER1..6` and cache refresh with global speed limit.
 30. **Active CAN Port Isolation:** Verifies non-bridge traffic on the backup CAN port (e.g., DroneCAN extended frames or gripper `0x301` frames) does not hijack reply/heartbeat routing.
 31. **Rapid Flight Mode Switching:** Verifies switching between `MANUAL`, `STABILIZE`, and `ALT_HOLD` takes effect immediately without being throttled by the 1 s retry timer.
 32. **Arm Guard During Bench Motor Test:** Verifies `ID 60` (Arm) is cleanly rejected while a direct bench motor test is active so test isolation and post-test disarm restoration remain intact.
-33. **Attitude & Depth Hold PID Get/Set & Validation (ID 150 -> 151):** Verifies IEEE 754 float32 Get/Set round-trips for indexed `ATC_*` / `PSC_D_*` PID parameters, live tuning while armed, and rejection of out-of-range, `NaN`, or unknown parameter IDs.
+33. **Unified Generic Parameter Protocol & Validation (`ID 120 -> 121`):** Verifies chunked IEEE 754 float32 Get/Set round-trips for arbitrary 1–16 char ArduSub parameters (including RAM-only vs Flash save, live PID tuning while armed, and rejection of unknown names, `NaN`, or incomplete chunk transfers).
 34. **AHRS IMU Telemetry Streaming (ID 180 -> 181..184):** Verifies default-off config Get/Set, rate clamping (`0..25 Hz`), channel mask filtering, `int16` little-endian encoding of signed AHRS Attitude/Gyro/Accel values + health bit, rate throttling, and clean disable.
