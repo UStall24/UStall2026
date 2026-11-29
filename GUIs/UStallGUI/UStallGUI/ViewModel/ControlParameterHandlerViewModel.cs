@@ -49,6 +49,65 @@ namespace UStallGUI.ViewModel
 
         public string[] OutputPortOptions { get; } = { "OUT1", "OUT2", "OUT3", "OUT4", "OUT5", "OUT6" };
 
+        public string[] ForwardReferenceOptions { get; } = { "M6 (0°)", "M2 (120° CCW)", "M4 (120° CW)" };
+
+        private static readonly string[] ForwardReferenceShortNames = { "M6", "M2", "M4" };
+
+        private int _selectedForwardReferenceIndex;
+        /// <summary>
+        /// Active forward reference index: 0 = M6 (0° default), 1 = M2 (120° CCW), 2 = M4 (120° CW).
+        /// Changing this property rotates the GUI thruster port mappings and horizontal directions
+        /// in-place relative to the current configuration (does not auto-apply to Pixhawk).
+        /// </summary>
+        public int SelectedForwardReferenceIndex
+        {
+            get => _selectedForwardReferenceIndex;
+            set
+            {
+                int clamped = Math.Clamp(value, 0, 2);
+                if (clamped == _selectedForwardReferenceIndex)
+                    return;
+
+                int previous = _selectedForwardReferenceIndex;
+                _selectedForwardReferenceIndex = clamped;
+                RaiseForwardReferencePropertiesChanged();
+
+                int stepsCcw = ((clamped - previous) % 3 + 3) % 3;
+                RotateThrusterConfigCcw(stepsCcw);
+                MainWindowViewModel.Instance?.LogToControlBox(
+                    $"Rotated thruster config to FWD = {ForwardReferenceOptions[clamped]} (click 'Apply to Pixhawk' to save).");
+            }
+        }
+
+        public bool IsForwardM6
+        {
+            get => _selectedForwardReferenceIndex == 0;
+            set { if (value) SelectedForwardReferenceIndex = 0; }
+        }
+
+        public bool IsForwardM2
+        {
+            get => _selectedForwardReferenceIndex == 1;
+            set { if (value) SelectedForwardReferenceIndex = 1; }
+        }
+
+        public bool IsForwardM4
+        {
+            get => _selectedForwardReferenceIndex == 2;
+            set { if (value) SelectedForwardReferenceIndex = 2; }
+        }
+
+        public string ActiveForwardReferenceLabel => $"▲ FWD: {ForwardReferenceShortNames[_selectedForwardReferenceIndex]}";
+
+        private void RaiseForwardReferencePropertiesChanged()
+        {
+            RaisePropertyChanged(nameof(SelectedForwardReferenceIndex));
+            RaisePropertyChanged(nameof(IsForwardM6));
+            RaisePropertyChanged(nameof(IsForwardM2));
+            RaisePropertyChanged(nameof(IsForwardM4));
+            RaisePropertyChanged(nameof(ActiveForwardReferenceLabel));
+        }
+
         public ObservableCollection<ThrusterConfigItem> Thrusters { get; } = new()
         {
             new ThrusterConfigItem(0, "M1", "Vertical - Front Left (Roll +0.866, Pitch +0.5, Heave +)"),
@@ -126,6 +185,76 @@ namespace UStallGUI.ViewModel
             PullFromPixhawk_Command = new RelayCommand(() => _ = PullFromPixhawkAsync(), () => ConfigSync_Enabled);
             ApplyToPixhawk_Command = new RelayCommand(() => _ = ApplyToPixhawkAsync(), () => ConfigSync_Enabled);
             ResetDefaults_Command = new RelayCommand(ResetDefaults);
+        }
+
+        /// <summary>
+        /// Sets the active forward reference indicator without mutating thruster ports/directions.
+        /// </summary>
+        private void SetForwardReferenceIndexSilently(int index)
+        {
+            int clamped = Math.Clamp(index, 0, 2);
+            if (clamped == _selectedForwardReferenceIndex)
+                return;
+
+            _selectedForwardReferenceIndex = clamped;
+            RaiseForwardReferencePropertiesChanged();
+        }
+
+        /// <summary>
+        /// Rotates the 6-thruster configuration by <paramref name="stepsCcw"/> × 120° CCW.
+        /// Each 120° CCW step shifts every logical slot m to pull from old slot (m + 2) % 6:
+        ///   - Vertical thrusters (M1, M3, M5): heave +1 is invariant under Z rotation (no direction flip).
+        ///   - Horizontal thrusters (M2, M4, M6): in SUB_FRAME_CUSTOM, M6 and M2 have positive Yaw (+1, CW)
+        ///     while M4 has negative Yaw (-1, CCW). Moving into or out of M4 flips the direction sign.
+        /// </summary>
+        private void RotateThrusterConfigCcw(int stepsCcw)
+        {
+            int steps = ((stepsCcw % 3) + 3) % 3;
+            for (int s = 0; s < steps; s++)
+            {
+                int[] oldPorts = new int[6];
+                bool[] oldReversed = new bool[6];
+                for (int m = 0; m < 6; m++)
+                {
+                    oldPorts[m] = Thrusters[m].SelectedPortIndex;
+                    oldReversed[m] = Thrusters[m].IsReversed;
+                }
+
+                for (int m = 0; m < 6; m++)
+                {
+                    int src = (m + 2) % 6;
+                    // Flip horizontal direction when crossing between CW slots (M2=1, M6=5) and CCW slot (M4=3)
+                    bool flipDirection = (m == 1 && src == 3) || (m == 3 && src == 5);
+                    Thrusters[m].SelectedPortIndex = oldPorts[src];
+                    Thrusters[m].IsReversed = flipDirection ? !oldReversed[src] : oldReversed[src];
+                }
+            }
+        }
+
+        /// <summary>
+        /// If the pulled port mapping matches a canonical 0° / 120° CCW / 120° CW rotation
+        /// of OUT1..OUT6, sync the FWD reference indicator to match without rotating the config.
+        /// </summary>
+        private void TryInferForwardReferenceFromPorts()
+        {
+            for (int rot = 0; rot < 3; rot++)
+            {
+                int shift = rot * 2;
+                bool matches = true;
+                for (int m = 0; m < 6; m++)
+                {
+                    if (Thrusters[m].SelectedPortIndex != (m + shift) % 6)
+                    {
+                        matches = false;
+                        break;
+                    }
+                }
+                if (matches)
+                {
+                    SetForwardReferenceIndexSilently(rot);
+                    return;
+                }
+            }
         }
 
         public static byte[] PwmArrayToByteArray(int[] pwmValues)
@@ -225,6 +354,9 @@ namespace UStallGUI.ViewModel
                     allOk = false;
                 }
             }
+
+            if (allOk)
+                TryInferForwardReferenceFromPorts();
 
             return allOk;
         }
@@ -434,6 +566,7 @@ namespace UStallGUI.ViewModel
 
         private void ResetDefaults()
         {
+            SetForwardReferenceIndexSilently(0);
             for (int m = 0; m < 6; m++)
             {
                 Thrusters[m].SelectedPortIndex = m;
@@ -446,7 +579,7 @@ namespace UStallGUI.ViewModel
             GainYaw = 100;
             GainPitch = 100;
             GainRoll = 100;
-            MainWindowViewModel.Instance.LogToControlBox("Thruster config reset to defaults (click 'Apply to Pixhawk' to save).");
+            MainWindowViewModel.Instance.LogToControlBox("Thruster config reset to defaults (FWD = M6; click 'Apply to Pixhawk' to save).");
         }
     }
 }

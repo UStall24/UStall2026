@@ -33,6 +33,24 @@
                 </Trigger>
             </Style.Triggers>
         </Style>
+
+        <Style x:Key="FwdRefSegmentStyle" TargetType="RadioButton" BasedOn="{StaticResource {x:Type ToggleButton}}">
+            <Setter Property="Height" Value="22" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="2,0" />
+            <Setter Property="Padding" Value="6,0" />
+            <Setter Property="Background" Value="#FFF1F5F9" />
+            <Setter Property="BorderBrush" Value="#FF94A3B8" />
+            <Setter Property="Foreground" Value="#FF334155" />
+            <Style.Triggers>
+                <Trigger Property="IsChecked" Value="True">
+                    <Setter Property="Background" Value="#FF2B6CB0" />
+                    <Setter Property="BorderBrush" Value="#FF1E4E8C" />
+                    <Setter Property="Foreground" Value="White" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
     </UserControl.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -71,10 +89,39 @@
 
             <!-- ROV Diagram with Overlaid Thruster Config Cards -->
             <GroupBox Header="Thruster Layout (Port, Direction &amp; Test)" Margin="0,0,0,5">
-                <Viewbox Stretch="Uniform" MaxHeight="400">
-                    <Canvas Width="400" Height="400">
-                        <Image Source="/ROV_Model.png" Canvas.Left="5" Canvas.Top="5" Width="390" Height="390"
-                               Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+                <StackPanel Margin="2">
+                    <!-- Forward Reference Rotation Selector -->
+                    <Grid Margin="2,2,2,4"
+                          ToolTip="Rotates OUT port mappings and horizontal FWD/REV directions in the GUI relative to the current setup. Click 'Apply to Pixhawk' to save.">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="FWD Ref:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0" />
+                        <RadioButton Grid.Column="1" GroupName="FwdRefGroup" Content="M6 (0°)"
+                                     Style="{StaticResource FwdRefSegmentStyle}"
+                                     IsChecked="{Binding IsForwardM6}" />
+                        <RadioButton Grid.Column="2" GroupName="FwdRefGroup" Content="M2 (120° CCW)"
+                                     Style="{StaticResource FwdRefSegmentStyle}"
+                                     IsChecked="{Binding IsForwardM2}" />
+                        <RadioButton Grid.Column="3" GroupName="FwdRefGroup" Content="M4 (120° CW)"
+                                     Style="{StaticResource FwdRefSegmentStyle}"
+                                     IsChecked="{Binding IsForwardM4}" />
+                    </Grid>
+
+                    <Viewbox Stretch="Uniform" MaxHeight="400">
+                        <Canvas Width="400" Height="400">
+                            <Image Source="/ROV_Model.png" Canvas.Left="5" Canvas.Top="5" Width="390" Height="390"
+                                   Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" />
+
+                            <!-- Active FWD Reference Badge -->
+                            <Border Canvas.Left="4" Canvas.Top="6" Padding="7,3" CornerRadius="4"
+                                    Background="#E62B6CB0" BorderBrush="#FF1E4E8C" BorderThickness="1">
+                                <TextBlock Text="{Binding ActiveForwardReferenceLabel}" Foreground="White"
+                                           FontWeight="Bold" FontSize="11" />
+                            </Border>
 
                         <!-- M6: Top Center (Horizontal - Front Center / Main Camera) -->
                         <Border Canvas.Left="154" Canvas.Top="4" Style="{StaticResource ThrusterCardStyle}"
@@ -177,8 +224,9 @@
                                               Content="{Binding Thrusters[2].DirectionLabel}" />
                             </StackPanel>
                         </Border>
-                    </Canvas>
-                </Viewbox>
+                        </Canvas>
+                    </Viewbox>
+                </StackPanel>
             </GroupBox>
 
             <!-- Per-Axis Gains (0..100%) -->
