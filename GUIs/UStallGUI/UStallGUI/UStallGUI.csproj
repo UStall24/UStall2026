@@ -13,7 +13,7 @@
   <ItemGroup>
     <None Remove="andritz_logo.png" />
     <None Remove="greifer_layout.jpg" />
-    <None Remove="ROV_Model.png" />
+    <None Remove="ROV_Model_New.png" />
     <None Remove="ustall_logo.png" />
   </ItemGroup>
 
@@ -42,7 +42,7 @@
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Resource>
     <Resource Include="greifer_layout.jpg" />
-    <Resource Include="ROV_Model.png">
+    <Resource Include="ROV_Model_New.png">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Resource>
     <Resource Include="ustall_logo.png">
