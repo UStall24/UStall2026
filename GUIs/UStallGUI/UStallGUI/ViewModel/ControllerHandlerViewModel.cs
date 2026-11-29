@@ -38,14 +38,27 @@ namespace UStallGUI.ViewModel
         private const int VK_Y = 0x59;
 
         // ------------------------------------------------------------------
+        private readonly object _pollingLock = new();
         private bool isPollingTaskRunning = false;
 
         private void EnsurePollingStarted()
         {
-            if (!isPollingTaskRunning)
+            lock (_pollingLock)
             {
+                keepPolling = true;
+                if (isPollingTaskRunning)
+                    return;
+
                 isPollingTaskRunning = true;
                 _ = Task.Run(ControllerTimerCallback);
+            }
+        }
+
+        public void StopPolling()
+        {
+            lock (_pollingLock)
+            {
+                keepPolling = false;
             }
         }
 
@@ -77,7 +90,7 @@ namespace UStallGUI.ViewModel
 
         // 50 Hz (20 ms interval) matches ArduSub update rate without saturating the 125 kbps CAN bus
         private readonly int pollingFrequency = 50;
-        private bool keepPolling = false;
+        private volatile bool keepPolling = false;
 
         // Properties for binding
         public ControllerModel CurrentControllerModel { get; set; } = new();
@@ -91,40 +104,146 @@ namespace UStallGUI.ViewModel
             ConnectToController = new RelayCommand(() => SetController(0));
         }
 
-        public void SetController(int index)
+        private static int[] BuildCandidateIndices(int preferredIndex)
         {
-            Controller controller = new Controller((UserIndex)index);
-            CurrentControllerModel.Controller = controller;
+            var indices = new List<int>(4);
+            if (preferredIndex >= 0 && preferredIndex <= 3)
+                indices.Add(preferredIndex);
 
-            // Use the helper method instead of Task.Run directly
+            for (int i = 0; i <= 3; i++)
+            {
+                if (!indices.Contains(i))
+                    indices.Add(i);
+            }
+
+            return indices.ToArray();
+        }
+
+        public bool SetController(int index)
+        {
+            Controller? connectedController = null;
+            int connectedIndex = -1;
+
+            foreach (int candidate in BuildCandidateIndices(index))
+            {
+                try
+                {
+                    var probe = new Controller((UserIndex)candidate);
+                    if (probe.IsConnected)
+                    {
+                        connectedController = probe;
+                        connectedIndex = candidate;
+                        break;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    MainWindowViewModel.Instance?.LogToControlBox($"Controller probe (Index {candidate}) error: {ex.Message}");
+                }
+            }
+
+            if (connectedController == null)
+            {
+                lock (_pollingLock)
+                {
+                    CurrentControllerModel.Controller = null;
+                }
+                CurrentControllerModel.ResetInputs();
+                RaisePropertyChanged(nameof(CurrentControllerModel));
+
+                MainWindowViewModel.Instance?.LogToControlBox("No controller detected. Please connect a controller and try again.");
+                if (MainWindowViewModel.Instance != null)
+                    MainWindowViewModel.Instance.ConnectionStatusController = "Not Connected";
+
+                if (!EnableKeyboardInput)
+                    StopPolling();
+
+                return false;
+            }
+
+            lock (_pollingLock)
+            {
+                CurrentControllerModel.Controller = connectedController;
+            }
+
+            CurrentControllerModel.UpdateControllerValues(connectedController);
+            RaisePropertyChanged(nameof(CurrentControllerModel));
+
             EnsurePollingStarted();
 
-            MainWindowViewModel.Instance.LogToControlBox("Controller with Index 0 is connected");
-            MainWindowViewModel.Instance.ConnectionStatusController = "Connected";
+            MainWindowViewModel.Instance?.LogToControlBox($"Controller with Index {connectedIndex} is connected.");
+            if (MainWindowViewModel.Instance != null)
+                MainWindowViewModel.Instance.ConnectionStatusController = "Connected";
+
+            return true;
+        }
+
+        private void SendDriveFrameIfReady()
+        {
+            // Respect Control Input toggle (Off mutes both Controller and Keyboard drive frames)
+            if (can != null && can.IsOpen && sendControllerValues)
+            {
+                var command = CurrentFlightMode switch
+                {
+                    FlightMode.Manual => SendAddressesControlUnit.ApplyControllerValues_Manual,
+                    FlightMode.DepthHold => SendAddressesControlUnit.ApplyControllerValues_DepthHold,
+                    _ => SendAddressesControlUnit.ApplyControllerValues_Stabilize,
+                };
+
+                can.SendFrame((ushort)command, GetMappedPayload());
+            }
         }
 
         private async Task ControllerTimerCallback()
         {
-            keepPolling = true;
             int delayMs = pollingFrequency > 0 ? 1000 / pollingFrequency : 20;
 
             try
             {
                 while (keepPolling)
                 {
-                    CurrentControllerModel.UpdateControllerValues();
-
-                    // Respect Control Input toggle (Off mutes both Controller and Keyboard drive frames)
-                    if (can != null && can.IsOpen && sendControllerValues)
+                    Controller? activeController;
+                    lock (_pollingLock)
                     {
-                        var command = CurrentFlightMode switch
-                        {
-                            FlightMode.Manual => SendAddressesControlUnit.ApplyControllerValues_Manual,
-                            FlightMode.DepthHold => SendAddressesControlUnit.ApplyControllerValues_DepthHold,
-                            _ => SendAddressesControlUnit.ApplyControllerValues_Stabilize,
-                        };
+                        activeController = CurrentControllerModel.Controller;
+                    }
 
-                        can.SendFrame((ushort)command, GetMappedPayload());
+                    if (activeController != null)
+                    {
+                        bool stillConnected = CurrentControllerModel.UpdateControllerValues(activeController);
+                        if (!stillConnected)
+                        {
+                            bool cleared = false;
+                            lock (_pollingLock)
+                            {
+                                if (ReferenceEquals(CurrentControllerModel.Controller, activeController))
+                                {
+                                    CurrentControllerModel.Controller = null;
+                                    cleared = true;
+                                }
+                            }
+
+                            if (cleared)
+                            {
+                                CurrentControllerModel.ResetInputs();
+                                RaisePropertyChanged(nameof(CurrentControllerModel));
+
+                                MainWindowViewModel.Instance?.LogToControlBox("Controller disconnected. Reconnect the controller and click 'Connect to Controller' to retry.");
+                                if (MainWindowViewModel.Instance != null)
+                                    MainWindowViewModel.Instance.ConnectionStatusController = "Disconnected";
+
+                                if (!EnableKeyboardInput)
+                                {
+                                    SendDriveFrameIfReady();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if (CurrentControllerModel.Controller != null || EnableKeyboardInput)
+                    {
+                        SendDriveFrameIfReady();
                     }
 
                     RaisePropertyChanged(nameof(CurrentControllerModel));
@@ -133,7 +252,23 @@ namespace UStallGUI.ViewModel
             }
             catch (Exception ex)
             {
-                MainWindowViewModel.Instance.LogToControlBox($"Controller Exception: {ex}");
+                MainWindowViewModel.Instance?.LogToControlBox($"Controller Exception: {ex.Message}");
+            }
+            finally
+            {
+                lock (_pollingLock)
+                {
+                    isPollingTaskRunning = false;
+                    if (keepPolling && (CurrentControllerModel.Controller != null || EnableKeyboardInput))
+                    {
+                        isPollingTaskRunning = true;
+                        _ = Task.Run(ControllerTimerCallback);
+                    }
+                    else
+                    {
+                        keepPolling = false;
+                    }
+                }
             }
         }
 
@@ -235,10 +370,14 @@ namespace UStallGUI.ViewModel
             {
                 if (Set(ref enableKeyboardInput, value))
                 {
-                    // Start the polling loop if keyboard is enabled
+                    // Start the polling loop if keyboard is enabled; stop if nothing is active
                     if (enableKeyboardInput)
                     {
                         EnsurePollingStarted();
+                    }
+                    else if (CurrentControllerModel.Controller == null)
+                    {
+                        StopPolling();
                     }
                 }
             }

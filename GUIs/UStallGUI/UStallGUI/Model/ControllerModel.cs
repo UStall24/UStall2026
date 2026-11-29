@@ -15,7 +15,7 @@ namespace UStallGUI.Model
         public ControllerModel() => SetupControlStyle2();
 
         // Variables used one time
-        public Controller Controller { get; set; }
+        public Controller? Controller { get; set; }
 
         // Variables to avoid excess declaring
         private State controllerState;
@@ -43,12 +43,12 @@ namespace UStallGUI.Model
         public byte AltRightJoystickY { get; set; } = 127;
 
         /// Binding Variables
-        // Movement
-        public byte LeftJoystickX { get; set; } = 0;
+        // Movement (127 = neutral 1500 us for joystick axes)
+        public byte LeftJoystickX { get; set; } = 127;
 
-        public byte LeftJoystickY { get; set; } = 0;
-        public byte RightJoystickX { get; set; } = 0;
-        public byte RightJoystickY { get; set; } = 0;
+        public byte LeftJoystickY { get; set; } = 127;
+        public byte RightJoystickX { get; set; } = 127;
+        public byte RightJoystickY { get; set; } = 127;
         public bool L1Trigger { get; set; } = false;
         public bool R1Trigger { get; set; } = false;
         public byte L2Trigger { get; set; } = 0;
@@ -95,94 +95,125 @@ namespace UStallGUI.Model
         //private bool prevL1, prevR1;
 
 
-        public void UpdateControllerValues()
+        public void ResetInputs()
         {
-            if (Controller != null)
+            LeftJoystickX = 127;
+            LeftJoystickY = 127;
+            RightJoystickX = 127;
+            RightJoystickY = 127;
+            L1Trigger = false;
+            R1Trigger = false;
+            L2Trigger = 0;
+            R2Trigger = 0;
+
+            LeftJoystickDown = false;
+            RightJoystickDown = false;
+            DPadUp = false;
+            DPadDown = false;
+            DPadLeft = false;
+            DPadRight = false;
+            ButtonA = false;
+            ButtonB = false;
+            ButtonX = false;
+            ButtonY = false;
+            ButtonStart = false;
+            ButtonBack = false;
+
+            prevDPadUp = prevDPadDown = prevDPadLeft = prevDPadRight = false;
+            prevButtonA = prevButtonB = prevButtonX = prevButtonY = false;
+            prevButtonStart = prevButtonBack = false;
+            prevLeftJoystickDown = prevRightJoystickDown = false;
+            UpDownOffset = 0;
+        }
+
+        public bool UpdateControllerValues()
+        {
+            return UpdateControllerValues(Controller);
+        }
+
+        public bool UpdateControllerValues(Controller? controller)
+        {
+            if (controller == null)
+                return false;
+
+            try
             {
-                controllerState = Controller.GetState();
-                // Movement Variables
-                LeftJoystickX = (byte)((controllerState.Gamepad.LeftThumbX + 32768) / 256);
-                LeftJoystickY = (byte)((controllerState.Gamepad.LeftThumbY + 32768) / 256);
-                RightJoystickX = (byte)((controllerState.Gamepad.RightThumbX + 32768) / 256);
-                RightJoystickY = (byte)((controllerState.Gamepad.RightThumbY + 32768) / 256);
-                L2Trigger = controllerState.Gamepad.LeftTrigger;
-                R2Trigger = controllerState.Gamepad.RightTrigger;
-
-                L1Trigger = (controllerState.Gamepad.Buttons & GamepadButtonFlags.LeftShoulder) != 0;
-                R1Trigger = (controllerState.Gamepad.Buttons & GamepadButtonFlags.RightShoulder) != 0;
-
-                // D-Pad
-                bool currentDPadUp = (controllerState.Gamepad.Buttons & GamepadButtonFlags.DPadUp) != 0;
-                bool currentDPadDown = (controllerState.Gamepad.Buttons & GamepadButtonFlags.DPadDown) != 0;
-                bool currentDPadLeft = (controllerState.Gamepad.Buttons & GamepadButtonFlags.DPadLeft) != 0;
-                bool currentDPadRight = (controllerState.Gamepad.Buttons & GamepadButtonFlags.DPadRight) != 0;
-
-                if (!prevDPadUp && currentDPadUp) DPadUpPressed?.Invoke();
-                if (!prevDPadDown && currentDPadDown) DPadDownPressed?.Invoke();
-                if (!prevDPadLeft && currentDPadLeft) DPadLeftPressed?.Invoke();
-                if (!prevDPadRight && currentDPadRight) DPadRightPressed?.Invoke();
-
-                prevDPadUp = DPadUp = currentDPadUp;
-                prevDPadDown = DPadDown = currentDPadDown;
-                prevDPadLeft = DPadLeft = currentDPadLeft;
-                prevDPadRight = DPadRight = currentDPadRight;
-
-                // Buttons A/B/X/Y
-                bool currentA = (controllerState.Gamepad.Buttons & GamepadButtonFlags.A) != 0;
-                bool currentB = (controllerState.Gamepad.Buttons & GamepadButtonFlags.B) != 0;
-                bool currentX = (controllerState.Gamepad.Buttons & GamepadButtonFlags.X) != 0;
-                bool currentY = (controllerState.Gamepad.Buttons & GamepadButtonFlags.Y) != 0;
-
-                if (!prevButtonA && currentA) ButtonAPressed?.Invoke();
-                if (!prevButtonB && currentB) ButtonBPressed?.Invoke();
-                if (!prevButtonX && currentX) ButtonXPressed?.Invoke();
-                if (!prevButtonY && currentY) ButtonYPressed?.Invoke();
-
-                prevButtonA = ButtonA = currentA;
-                prevButtonB = ButtonB = currentB;
-
-                prevButtonX = ButtonX = currentX;
-                prevButtonY = ButtonY = currentY;
-
-                // Start / Back / Joystick Press
-                bool currentStart = (controllerState.Gamepad.Buttons & GamepadButtonFlags.Start) != 0;
-                bool currentBack = (controllerState.Gamepad.Buttons & GamepadButtonFlags.Back) != 0;
-                bool currentLeftJoyDown = (controllerState.Gamepad.Buttons & GamepadButtonFlags.LeftThumb) != 0;
-                bool currentRightJoyDown = (controllerState.Gamepad.Buttons & GamepadButtonFlags.RightThumb) != 0;
-
-                if (!prevButtonStart && currentStart) ButtonStartPressed?.Invoke();
-                if (!prevButtonBack && currentBack) ButtonBackPressed?.Invoke();
-                if (!prevLeftJoystickDown && currentLeftJoyDown) LeftJoystickDownPressed?.Invoke();
-                if (!prevRightJoystickDown && currentRightJoyDown) RightJoystickDownPressed?.Invoke();
-
-                prevButtonStart = ButtonStart = currentStart;
-                prevButtonBack = ButtonBack = currentBack;
-                prevLeftJoystickDown = LeftJoystickDown = currentLeftJoyDown;
-                prevRightJoystickDown = RightJoystickDown = currentRightJoyDown;
-
-                //Offset
-
-                if (ButtonA && ButtonX) {UpDownOffset = 0;}
-
-                //if (L1Trigger && R1Trigger)
-                //{
-                //    UpDownOffset = 0;
-                //}
-                //else
-                //{
-                //    if (!prevL1 && L1Trigger) L1Pressed?.Invoke();
-                //    if (!prevR1 && R1Trigger) R1Pressed?.Invoke();
-                //}
-
-                //prevL1 = L1Trigger;
-                //prevR1 = R1Trigger;
-
-                //Gripper_KD
-                //if (currentA) ButtonAHeld?.Invoke();
-
-                //if (currentX) ButtonXHeld?.Invoke();
-
+                if (!controller.IsConnected || !controller.GetState(out controllerState))
+                {
+                    ResetInputs();
+                    return false;
+                }
             }
+            catch (SharpDX.SharpDXException)
+            {
+                ResetInputs();
+                return false;
+            }
+
+            // Movement Variables
+            LeftJoystickX = (byte)((controllerState.Gamepad.LeftThumbX + 32768) / 256);
+            LeftJoystickY = (byte)((controllerState.Gamepad.LeftThumbY + 32768) / 256);
+            RightJoystickX = (byte)((controllerState.Gamepad.RightThumbX + 32768) / 256);
+            RightJoystickY = (byte)((controllerState.Gamepad.RightThumbY + 32768) / 256);
+            L2Trigger = controllerState.Gamepad.LeftTrigger;
+            R2Trigger = controllerState.Gamepad.RightTrigger;
+
+            L1Trigger = (controllerState.Gamepad.Buttons & GamepadButtonFlags.LeftShoulder) != 0;
+            R1Trigger = (controllerState.Gamepad.Buttons & GamepadButtonFlags.RightShoulder) != 0;
+
+            // D-Pad
+            bool currentDPadUp = (controllerState.Gamepad.Buttons & GamepadButtonFlags.DPadUp) != 0;
+            bool currentDPadDown = (controllerState.Gamepad.Buttons & GamepadButtonFlags.DPadDown) != 0;
+            bool currentDPadLeft = (controllerState.Gamepad.Buttons & GamepadButtonFlags.DPadLeft) != 0;
+            bool currentDPadRight = (controllerState.Gamepad.Buttons & GamepadButtonFlags.DPadRight) != 0;
+
+            if (!prevDPadUp && currentDPadUp) DPadUpPressed?.Invoke();
+            if (!prevDPadDown && currentDPadDown) DPadDownPressed?.Invoke();
+            if (!prevDPadLeft && currentDPadLeft) DPadLeftPressed?.Invoke();
+            if (!prevDPadRight && currentDPadRight) DPadRightPressed?.Invoke();
+
+            prevDPadUp = DPadUp = currentDPadUp;
+            prevDPadDown = DPadDown = currentDPadDown;
+            prevDPadLeft = DPadLeft = currentDPadLeft;
+            prevDPadRight = DPadRight = currentDPadRight;
+
+            // Buttons A/B/X/Y
+            bool currentA = (controllerState.Gamepad.Buttons & GamepadButtonFlags.A) != 0;
+            bool currentB = (controllerState.Gamepad.Buttons & GamepadButtonFlags.B) != 0;
+            bool currentX = (controllerState.Gamepad.Buttons & GamepadButtonFlags.X) != 0;
+            bool currentY = (controllerState.Gamepad.Buttons & GamepadButtonFlags.Y) != 0;
+
+            if (!prevButtonA && currentA) ButtonAPressed?.Invoke();
+            if (!prevButtonB && currentB) ButtonBPressed?.Invoke();
+            if (!prevButtonX && currentX) ButtonXPressed?.Invoke();
+            if (!prevButtonY && currentY) ButtonYPressed?.Invoke();
+
+            prevButtonA = ButtonA = currentA;
+            prevButtonB = ButtonB = currentB;
+
+            prevButtonX = ButtonX = currentX;
+            prevButtonY = ButtonY = currentY;
+
+            // Start / Back / Joystick Press
+            bool currentStart = (controllerState.Gamepad.Buttons & GamepadButtonFlags.Start) != 0;
+            bool currentBack = (controllerState.Gamepad.Buttons & GamepadButtonFlags.Back) != 0;
+            bool currentLeftJoyDown = (controllerState.Gamepad.Buttons & GamepadButtonFlags.LeftThumb) != 0;
+            bool currentRightJoyDown = (controllerState.Gamepad.Buttons & GamepadButtonFlags.RightThumb) != 0;
+
+            if (!prevButtonStart && currentStart) ButtonStartPressed?.Invoke();
+            if (!prevButtonBack && currentBack) ButtonBackPressed?.Invoke();
+            if (!prevLeftJoystickDown && currentLeftJoyDown) LeftJoystickDownPressed?.Invoke();
+            if (!prevRightJoystickDown && currentRightJoyDown) RightJoystickDownPressed?.Invoke();
+
+            prevButtonStart = ButtonStart = currentStart;
+            prevButtonBack = ButtonBack = currentBack;
+            prevLeftJoystickDown = LeftJoystickDown = currentLeftJoyDown;
+            prevRightJoystickDown = RightJoystickDown = currentRightJoyDown;
+
+            //Offset
+            if (ButtonA && ButtonX) { UpDownOffset = 0; }
+
+            return true;
         }
 
         public byte[] GetMovementBytes()
