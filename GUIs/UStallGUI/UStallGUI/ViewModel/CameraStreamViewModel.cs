@@ -9,6 +9,8 @@ using SharpCompress.Archives.SevenZip;
 using System.Linq;
 using System.Net.Http;
 using System.Reflection;
+using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media.Imaging;
@@ -97,12 +99,173 @@ namespace UStallGUI.ViewModel
         }
 
         private bool _isInstallingFfmpeg;
-        private readonly Process[] _ffmpegProcesses = new Process[3];
-        private readonly object[] _processLocks = { new object(), new object(), new object() };
+        private bool _isConnectingCameras;
+        private volatile bool _isRecordingTransitioning;
+        private readonly SemaphoreSlim _recordingGate = new(1, 1);
+        private readonly CameraRecorderSession?[] _recorders = new CameraRecorderSession?[3];
+        private readonly object[] _recorderLocks = { new object(), new object(), new object() };
+        private readonly DateTime[] _lastRestartAttempts = { DateTime.MinValue, DateTime.MinValue, DateTime.MinValue };
         private readonly DateTime[] _lastFrameTimes = { DateTime.MinValue, DateTime.MinValue, DateTime.MinValue };
         private readonly DispatcherTimer _watchdogTimer;
 
         private string FfmpegPath => Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ffmpeg.exe");
+
+        private static void LogSafe(string message)
+        {
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher == null || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+                return;
+
+            if (dispatcher.CheckAccess())
+            {
+                MainWindowViewModel.Instance?.LogToControlBox(message);
+            }
+            else
+            {
+                dispatcher.BeginInvoke(() => MainWindowViewModel.Instance?.LogToControlBox(message));
+            }
+        }
+
+        private sealed class CameraRecorderSession
+        {
+            private readonly Process _process;
+            private readonly Channel<byte[]> _frameChannel;
+            private readonly CancellationTokenSource _cts = new();
+            private readonly Task _writerTask;
+            private readonly int _camIndex;
+            private readonly Action<int, CameraRecorderSession, string?> _onUnexpectedExit;
+            private volatile bool _stopping;
+            private string? _lastErrorLine;
+
+            public bool IsAlive => !_stopping && !_process.HasExited;
+
+            public CameraRecorderSession(
+                int camIndex,
+                string ffmpegPath,
+                string arguments,
+                Action<int, CameraRecorderSession, string?> onUnexpectedExit)
+            {
+                _camIndex = camIndex;
+                _onUnexpectedExit = onUnexpectedExit;
+
+                // Bounded drop-oldest queue ensures MJPEG frame callbacks never block the UI/decoder thread
+                _frameChannel = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(12)
+                {
+                    FullMode = BoundedChannelFullMode.DropOldest,
+                    SingleReader = true,
+                    SingleWriter = false
+                });
+
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = ffmpegPath,
+                    Arguments = arguments,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardInput = true,
+                    RedirectStandardError = true
+                };
+
+                _process = new Process { StartInfo = startInfo };
+                _process.ErrorDataReceived += (s, e) =>
+                {
+                    if (!string.IsNullOrWhiteSpace(e.Data))
+                        _lastErrorLine = e.Data;
+                };
+
+                if (!_process.Start())
+                {
+                    _process.Dispose();
+                    _cts.Dispose();
+                    throw new InvalidOperationException($"Failed to start ffmpeg for Camera {camIndex + 1}.");
+                }
+
+                _process.BeginErrorReadLine();
+                _writerTask = Task.Run(WriterLoopAsync);
+            }
+
+            public void EnqueueFrame(byte[] frameBuffer)
+            {
+                if (_stopping || frameBuffer == null || frameBuffer.Length == 0)
+                    return;
+
+                byte[] copy = new byte[frameBuffer.Length];
+                Buffer.BlockCopy(frameBuffer, 0, copy, 0, frameBuffer.Length);
+                _frameChannel.Writer.TryWrite(copy);
+            }
+
+            private async Task WriterLoopAsync()
+            {
+                try
+                {
+                    var stdin = _process.StandardInput.BaseStream;
+                    await foreach (var frame in _frameChannel.Reader.ReadAllAsync(_cts.Token).ConfigureAwait(false))
+                    {
+                        if (_process.HasExited)
+                            break;
+
+                        await stdin.WriteAsync(frame, 0, frame.Length, _cts.Token).ConfigureAwait(false);
+                        await stdin.FlushAsync(_cts.Token).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    // Expected during StopAsync
+                }
+                catch (Exception ex)
+                {
+                    if (!_stopping)
+                        _lastErrorLine ??= ex.Message;
+                }
+                finally
+                {
+                    if (!_stopping)
+                    {
+                        _onUnexpectedExit(_camIndex, this, _lastErrorLine);
+                    }
+                }
+            }
+
+            public async Task StopAsync()
+            {
+                _stopping = true;
+                _frameChannel.Writer.TryComplete();
+                _cts.Cancel();
+
+                await Task.Run(() =>
+                {
+                    try
+                    {
+                        if (!_process.HasExited)
+                        {
+                            // Closing stdin signals EOF so FFmpeg cleanly finalizes the MP4 header
+                            try { _process.StandardInput.BaseStream.Close(); } catch { }
+                            if (!_process.WaitForExit(3000))
+                            {
+                                try { _process.Kill(entireProcessTree: true); } catch { }
+                                try { _process.WaitForExit(1000); } catch { }
+                            }
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        try { _process.Dispose(); } catch { }
+                    }
+                }).ConfigureAwait(false);
+
+                try
+                {
+                    await Task.WhenAny(_writerTask, Task.Delay(500)).ConfigureAwait(false);
+                }
+                catch { }
+
+                if (_writerTask.IsCompleted)
+                {
+                    _cts.Dispose();
+                }
+            }
+        }
 
         public CameraStreamViewModel()
         {
@@ -131,8 +294,11 @@ namespace UStallGUI.ViewModel
         private bool IsAnyCameraConnected() =>
             IsCameraReceivingFrames(0) || IsCameraReceivingFrames(1) || IsCameraReceivingFrames(2);
 
-        private void WatchdogTimer_Tick(object sender, EventArgs e)
+        private void WatchdogTimer_Tick(object? sender, EventArgs e)
         {
+            if (_isRecordingTransitioning)
+                return;
+
             bool anyConnected = IsAnyCameraConnected();
 
             if (IsRecording)
@@ -140,16 +306,26 @@ namespace UStallGUI.ViewModel
                 if (!anyConnected)
                 {
                     // Alle 3 Streams sind abgebrochen (z.B. ROV Ethernet getrennt)
-                    MainWindowViewModel.Instance.LogToControlBox("Connection to all cameras lost. Stopping recording.");
-                    StopRecordingInternal();
+                    LogSafe("Connection to all cameras lost. Stopping recording.");
+                    _ = StopRecordingAsync();
                 }
                 else
                 {
-                    // Falls eine Kamera nachträglich online kommt während bereits aufgenommen wird
+                    // Falls eine Kamera nachträglich online kommt oder ihr FFmpeg-Prozess unerwartet beendet wurde
                     for (int i = 0; i < 3; i++)
                     {
-                        if (IsCameraReceivingFrames(i) && _ffmpegProcesses[i] == null)
+                        if (!IsCameraReceivingFrames(i))
+                            continue;
+
+                        bool needsStart;
+                        lock (_recorderLocks[i])
                         {
+                            needsStart = _recorders[i] == null || !_recorders[i]!.IsAlive;
+                        }
+
+                        if (needsStart && (DateTime.UtcNow - _lastRestartAttempts[i]).TotalSeconds >= 5.0)
+                        {
+                            _lastRestartAttempts[i] = DateTime.UtcNow;
                             StartFfmpegForCamera(i);
                         }
                     }
@@ -158,8 +334,8 @@ namespace UStallGUI.ViewModel
             else if (IsAutoRecordEnabled && anyConnected && !_isInstallingFfmpeg && File.Exists(FfmpegPath))
             {
                 // Auto-Record ist aktiv und mindestens ein Videofeed kommt rein
-                MainWindowViewModel.Instance.LogToControlBox("Video feed detected (Auto-Record active). Starting recording...");
-                StartRecordingInternal();
+                LogSafe("Video feed detected (Auto-Record active). Starting recording...");
+                _ = StartRecordingAsync();
             }
         }
 
@@ -168,7 +344,7 @@ namespace UStallGUI.ViewModel
             bool ffmpegReady = await EnsureFfmpegInstalledAsync();
             if (!ffmpegReady)
             {
-                Application.Current.Dispatcher.Invoke(() =>
+                Application.Current?.Dispatcher.BeginInvoke(() =>
                 {
                     _isAutoRecordEnabled = false;
                     RaisePropertyChanged(nameof(IsAutoRecordEnabled));
@@ -178,12 +354,15 @@ namespace UStallGUI.ViewModel
 
             if (IsAnyCameraConnected() && !IsRecording)
             {
-                StartRecordingInternal();
+                await StartRecordingAsync();
             }
         }
 
         private async Task ToggleRecordingManualAsync()
         {
+            if (_isRecordingTransitioning || _isInstallingFfmpeg)
+                return;
+
             if (IsRecording)
             {
                 // Wenn manuell gestoppt wird, während Auto-Record an ist, Auto-Record ausschalten,
@@ -192,10 +371,10 @@ namespace UStallGUI.ViewModel
                 {
                     _isAutoRecordEnabled = false;
                     RaisePropertyChanged(nameof(IsAutoRecordEnabled));
-                    MainWindowViewModel.Instance.LogToControlBox("Auto-Record disabled due to manual stop.");
+                    LogSafe("Auto-Record disabled due to manual stop.");
                 }
 
-                StopRecordingInternal();
+                await StopRecordingAsync();
                 return;
             }
 
@@ -217,7 +396,7 @@ namespace UStallGUI.ViewModel
             }
 
             // 3. Aufnahme starten
-            StartRecordingInternal();
+            await StartRecordingAsync();
         }
 
         private async Task<bool> EnsureFfmpegInstalledAsync()
@@ -347,42 +526,51 @@ namespace UStallGUI.ViewModel
                     Console.WriteLine($"[FFmpeg Extract] Uncompressed size: {ffmpegEntry.Size / (1024.0 * 1024.0):F2} MB ({ffmpegEntry.Size:N0} bytes)");
                     Console.WriteLine("[FFmpeg Extract] Decompressing LZMA2 solid block and extracting ffmpeg.exe...");
 
-                    using Stream entryStream = ffmpegEntry.OpenEntryStream();
-                    using FileStream outputStream = new FileStream(FfmpegPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536);
-
-                    byte[] buffer = new byte[65536];
-                    long totalExtracted = 0;
-                    long totalSize = ffmpegEntry.Size;
-                    int bytesRead;
-                    int lastExtractStep = 0;
-
-                    while ((bytesRead = entryStream.Read(buffer, 0, buffer.Length)) > 0)
+                    string tempExePath = FfmpegPath + ".tmp";
+                    try
                     {
-                        outputStream.Write(buffer, 0, bytesRead);
-                        totalExtracted += bytesRead;
-
-                        if (totalSize > 0)
+                        using (Stream entryStream = ffmpegEntry.OpenEntryStream())
+                        using (FileStream outputStream = new FileStream(tempExePath, FileMode.Create, FileAccess.Write, FileShare.None, 65536))
                         {
-                            int currentPercentage = (int)((totalExtracted * 100) / totalSize);
-                            int currentStep = (currentPercentage / 5) * 5;
+                            byte[] buffer = new byte[65536];
+                            long totalExtracted = 0;
+                            long totalSize = ffmpegEntry.Size;
+                            int bytesRead;
+                            int lastExtractStep = 0;
 
-                            if (currentStep > lastExtractStep && currentStep <= 100)
+                            while ((bytesRead = entryStream.Read(buffer, 0, buffer.Length)) > 0)
                             {
-                                lastExtractStep = currentStep;
-                                double extractedMb = totalExtracted / (1024.0 * 1024.0);
-                                double totalMb = totalSize / (1024.0 * 1024.0);
+                                outputStream.Write(buffer, 0, bytesRead);
+                                totalExtracted += bytesRead;
 
-                                Console.WriteLine($"[FFmpeg Extract] Extracting ffmpeg.exe: {currentStep}% ({extractedMb:F1} MB / {totalMb:F1} MB)");
-
-                                Application.Current?.Dispatcher.Invoke(() =>
+                                if (totalSize > 0)
                                 {
-                                    MainWindowViewModel.Instance.LogToControlBox($"Extracting FFmpeg: {currentStep}%");
-                                });
+                                    int currentPercentage = (int)((totalExtracted * 100) / totalSize);
+                                    int currentStep = (currentPercentage / 5) * 5;
+
+                                    if (currentStep > lastExtractStep && currentStep <= 100)
+                                    {
+                                        lastExtractStep = currentStep;
+                                        double extractedMb = totalExtracted / (1024.0 * 1024.0);
+                                        double totalMb = totalSize / (1024.0 * 1024.0);
+
+                                        Console.WriteLine($"[FFmpeg Extract] Extracting ffmpeg.exe: {currentStep}% ({extractedMb:F1} MB / {totalMb:F1} MB)");
+                                        LogSafe($"Extracting FFmpeg: {currentStep}%");
+                                    }
+                                }
                             }
                         }
-                    }
 
-                    Console.WriteLine($"[FFmpeg Extract] Successfully extracted to '{FfmpegPath}'!");
+                        File.Move(tempExePath, FfmpegPath, overwrite: true);
+                        Console.WriteLine($"[FFmpeg Extract] Successfully extracted to '{FfmpegPath}'!");
+                    }
+                    finally
+                    {
+                        if (File.Exists(tempExePath))
+                        {
+                            try { File.Delete(tempExePath); } catch { }
+                        }
+                    }
                 });
 
                 Console.WriteLine("[FFmpeg Install] Installation completed successfully!");
@@ -421,39 +609,56 @@ namespace UStallGUI.ViewModel
             }
         }
 
-        private void StartRecordingInternal()
+        private async Task StartRecordingAsync()
         {
-            if (IsRecording) return;
-
+            await _recordingGate.WaitAsync();
+            _isRecordingTransitioning = true;
             try
             {
+                if (IsRecording)
+                    return;
+
                 Directory.CreateDirectory(ScreenshotFolder);
                 IsRecording = true;
 
+                int startedCount = 0;
                 for (int i = 0; i < 3; i++)
                 {
                     if (IsCameraReceivingFrames(i))
                     {
-                        StartFfmpegForCamera(i);
+                        if (StartFfmpegForCamera(i))
+                            startedCount++;
                     }
                 }
 
-                MainWindowViewModel.Instance.LogToControlBox($"Video recording started (Split every {ClipDurationMinutes} min).");
+                if (startedCount > 0)
+                {
+                    LogSafe($"Video recording started (Split every {ClipDurationMinutes} min).");
+                }
+                else
+                {
+                    IsRecording = false;
+                    LogSafe("Failed to start video recording on any active camera.");
+                }
             }
             catch (Exception ex)
             {
-                MainWindowViewModel.Instance.LogToControlBox($"Failed to start recording: {ex.Message}");
+                LogSafe($"Failed to start recording: {ex.Message}");
                 IsRecording = false;
+                await StopAllRecordersLockedAsync();
+            }
+            finally
+            {
+                _isRecordingTransitioning = false;
+                _recordingGate.Release();
             }
         }
 
-        private void StartFfmpegForCamera(int camIndex)
+        private bool StartFfmpegForCamera(int camIndex)
         {
-            lock (_processLocks[camIndex])
+            CameraRecorderSession? staleSession = null;
+            try
             {
-                if (_ffmpegProcesses[camIndex] != null)
-                    return;
-
                 int segmentSeconds = Math.Max(5, (int)Math.Round(ClipDurationMinutes * 60));
                 string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
                 string outputPattern = Path.Combine(ScreenshotFolder, $"Cam{camIndex + 1}_{timestamp}_part%03d.mp4");
@@ -461,69 +666,104 @@ namespace UStallGUI.ViewModel
                 // Liest MJPEG-Frames über StandardInput (pipe:0), encodiert H.264 und splittet nahtlos nach segmentSeconds
                 string args = $"-y -f mjpeg -i pipe:0 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -f segment -segment_time {segmentSeconds} -reset_timestamps 1 \"{outputPattern}\"";
 
-                var startInfo = new ProcessStartInfo
+                lock (_recorderLocks[camIndex])
                 {
-                    FileName = FfmpegPath,
-                    Arguments = args,
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardInput = true,
-                    RedirectStandardError = true
-                };
+                    var existing = _recorders[camIndex];
+                    if (existing != null && existing.IsAlive)
+                        return true;
 
-                var proc = new Process { StartInfo = startInfo };
-                proc.ErrorDataReceived += (s, e) => { /* Verhindert Buffer-Deadlock */ };
-                proc.Start();
-                proc.BeginErrorReadLine();
-
-                _ffmpegProcesses[camIndex] = proc;
-                MainWindowViewModel.Instance.LogToControlBox($"Camera {camIndex + 1}: Recording stream active.");
-            }
-        }
-
-        private void StopRecordingInternal()
-        {
-            if (!IsRecording) return;
-            IsRecording = false;
-
-            Task.Run(() =>
-            {
-                for (int i = 0; i < 3; i++)
-                {
-                    StopFfmpegForCamera(i);
+                    staleSession = existing;
+                    _recorders[camIndex] = new CameraRecorderSession(camIndex, FfmpegPath, args, OnRecorderUnexpectedExit);
                 }
-                Application.Current?.Dispatcher.Invoke(() =>
+
+                if (staleSession != null)
                 {
-                    MainWindowViewModel.Instance.LogToControlBox("Video recording stopped and saved.");
-                });
-            });
+                    _ = staleSession.StopAsync();
+                }
+
+                LogSafe($"Camera {camIndex + 1}: Recording stream active.");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LogSafe($"Camera {camIndex + 1}: Failed to start FFmpeg ({ex.Message}).");
+                return false;
+            }
         }
 
-        private void StopFfmpegForCamera(int camIndex)
+        private void OnRecorderUnexpectedExit(int camIndex, CameraRecorderSession exitedSession, string? lastError)
         {
-            Process procToStop = null;
-            lock (_processLocks[camIndex])
+            bool cleared = false;
+            lock (_recorderLocks[camIndex])
             {
-                procToStop = _ffmpegProcesses[camIndex];
-                _ffmpegProcesses[camIndex] = null;
+                if (ReferenceEquals(_recorders[camIndex], exitedSession))
+                {
+                    _recorders[camIndex] = null;
+                    cleared = true;
+                }
             }
 
-            if (procToStop != null)
+            if (cleared)
             {
-                try
+                _lastRestartAttempts[camIndex] = DateTime.UtcNow;
+                string detail = string.IsNullOrWhiteSpace(lastError) ? "process exited" : lastError;
+                LogSafe($"Camera {camIndex + 1}: FFmpeg stopped unexpectedly ({detail}).");
+                _ = exitedSession.StopAsync();
+            }
+        }
+
+        private async Task StopAllRecordersLockedAsync()
+        {
+            var stopTasks = new Task[3];
+            for (int i = 0; i < 3; i++)
+            {
+                CameraRecorderSession? session;
+                lock (_recorderLocks[i])
                 {
-                    // Schließen des Input-Streams signalisiert FFmpeg EOF, sodass der MP4-Header sauber finalisiert wird
-                    procToStop.StandardInput.BaseStream.Close();
-                    if (!procToStop.WaitForExit(3000))
+                    session = _recorders[i];
+                    _recorders[i] = null;
+                }
+
+                stopTasks[i] = session != null ? session.StopAsync() : Task.CompletedTask;
+            }
+
+            await Task.WhenAll(stopTasks).ConfigureAwait(false);
+        }
+
+        private async Task StopRecordingAsync(bool logToUi = true)
+        {
+            await _recordingGate.WaitAsync().ConfigureAwait(false);
+            _isRecordingTransitioning = true;
+            try
+            {
+                bool wasRecording = IsRecording;
+                if (wasRecording)
+                {
+                    var dispatcher = Application.Current?.Dispatcher;
+                    if (dispatcher != null && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
                     {
-                        procToStop.Kill();
+                        if (dispatcher.CheckAccess())
+                            IsRecording = false;
+                        else
+                            _ = dispatcher.BeginInvoke(() => IsRecording = false);
+                    }
+                    else
+                    {
+                        _isRecording = false;
                     }
                 }
-                catch { }
-                finally
+
+                await StopAllRecordersLockedAsync().ConfigureAwait(false);
+
+                if (wasRecording && logToUi)
                 {
-                    procToStop.Dispose();
+                    LogSafe("Video recording stopped and saved.");
                 }
+            }
+            finally
+            {
+                _isRecordingTransitioning = false;
+                _recordingGate.Release();
             }
         }
 
@@ -540,70 +780,76 @@ namespace UStallGUI.ViewModel
                     if (!IsRecording || e.FrameBuffer == null)
                         return;
 
-                    lock (_processLocks[camIndex])
+                    CameraRecorderSession? session;
+                    lock (_recorderLocks[camIndex])
                     {
-                        var proc = _ffmpegProcesses[camIndex];
-                        if (proc != null && !proc.HasExited)
-                        {
-                            try
-                            {
-                                proc.StandardInput.BaseStream.Write(e.FrameBuffer, 0, e.FrameBuffer.Length);
-                                proc.StandardInput.BaseStream.Flush();
-                            }
-                            catch
-                            {
-                                // Falls FFmpeg gerade ein Segment abschließt oder beendet wird
-                            }
-                        }
+                        session = _recorders[camIndex];
                     }
+
+                    session?.EnqueueFrame(e.FrameBuffer);
                 };
             }
         }
 
         private async void ConnectAllCameras()
         {
-            const int timeoutMs = 5000;
+            if (_isConnectingCameras)
+                return;
 
-            Console.WriteLine("Connecting to cameras...");
-            MainWindowViewModel.Instance.LogToControlBox("Connecting to cameras...");
-
-            _streamModel1?.Dispose();
-            _streamModel2?.Dispose();
-            _streamModel3?.Dispose();
-
-            _streamModel1 = new CameraStreamModel("http://192.168.0.3:8082");
-            _streamModel2 = new CameraStreamModel("http://192.168.0.3:8084");
-            _streamModel3 = new CameraStreamModel("http://192.168.0.3:8083");
-
-            AttachRawFrameTap(_streamModel1, 0);
-            AttachRawFrameTap(_streamModel2, 1);
-            AttachRawFrameTap(_streamModel3, 2);
-
-            bool frame1Received = false, frame2Received = false, frame3Received = false;
-
-            _streamModel1.FrameReady += (frame) => { _lastFrameTimes[0] = DateTime.UtcNow; CameraFrame1 = frame; frame1Received = true; };
-            _streamModel2.FrameReady += (frame) => { _lastFrameTimes[1] = DateTime.UtcNow; CameraFrame2 = frame; frame2Received = true; };
-            _streamModel3.FrameReady += (frame) => { _lastFrameTimes[2] = DateTime.UtcNow; CameraFrame3 = frame; frame3Received = true; };
-
-            await Task.Delay(timeoutMs);
-
-            string msg1 = frame1Received ? "Camera 1: Connected." : "Camera 1: Timeout.";
-            string msg2 = frame2Received ? "Camera 2: Connected." : "Camera 2: Timeout.";
-            string msg3 = frame3Received ? "Camera 3: Connected." : "Camera 3: Timeout.";
-
-            Console.WriteLine(msg1); MainWindowViewModel.Instance.LogToControlBox(msg1);
-            Console.WriteLine(msg2); MainWindowViewModel.Instance.LogToControlBox(msg2);
-            Console.WriteLine(msg3); MainWindowViewModel.Instance.LogToControlBox(msg3);
-
-            // Trigger popup if any camera fails to connect within the timeout
-            if (!frame1Received || !frame2Received || !frame3Received)
+            _isConnectingCameras = true;
+            try
             {
-                MessageBox.Show(
-                    "One or more cameras timed out.\n\nDid you set the manual IP Address of the ethernet connection to 192.168.0.5?",
-                    "Connection Timeout",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Warning
-                );
+                const int timeoutMs = 5000;
+
+                Console.WriteLine("Connecting to cameras...");
+                LogSafe("Connecting to cameras...");
+
+                _lastFrameTimes[0] = DateTime.MinValue;
+                _lastFrameTimes[1] = DateTime.MinValue;
+                _lastFrameTimes[2] = DateTime.MinValue;
+
+                _streamModel1?.Dispose();
+                _streamModel2?.Dispose();
+                _streamModel3?.Dispose();
+
+                _streamModel1 = new CameraStreamModel("http://192.168.0.3:8082");
+                _streamModel2 = new CameraStreamModel("http://192.168.0.3:8084");
+                _streamModel3 = new CameraStreamModel("http://192.168.0.3:8083");
+
+                AttachRawFrameTap(_streamModel1, 0);
+                AttachRawFrameTap(_streamModel2, 1);
+                AttachRawFrameTap(_streamModel3, 2);
+
+                bool frame1Received = false, frame2Received = false, frame3Received = false;
+
+                _streamModel1.FrameReady += (frame) => { _lastFrameTimes[0] = DateTime.UtcNow; CameraFrame1 = frame; frame1Received = true; };
+                _streamModel2.FrameReady += (frame) => { _lastFrameTimes[1] = DateTime.UtcNow; CameraFrame2 = frame; frame2Received = true; };
+                _streamModel3.FrameReady += (frame) => { _lastFrameTimes[2] = DateTime.UtcNow; CameraFrame3 = frame; frame3Received = true; };
+
+                await Task.Delay(timeoutMs);
+
+                string msg1 = frame1Received ? "Camera 1: Connected." : "Camera 1: Timeout.";
+                string msg2 = frame2Received ? "Camera 2: Connected." : "Camera 2: Timeout.";
+                string msg3 = frame3Received ? "Camera 3: Connected." : "Camera 3: Timeout.";
+
+                Console.WriteLine(msg1); LogSafe(msg1);
+                Console.WriteLine(msg2); LogSafe(msg2);
+                Console.WriteLine(msg3); LogSafe(msg3);
+
+                // Trigger popup if any camera fails to connect within the timeout
+                if (!frame1Received || !frame2Received || !frame3Received)
+                {
+                    MessageBox.Show(
+                        "One or more cameras timed out.\n\nDid you set the manual IP Address of the ethernet connection to 192.168.0.5?",
+                        "Connection Timeout",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning
+                    );
+                }
+            }
+            finally
+            {
+                _isConnectingCameras = false;
             }
         }
 
@@ -616,7 +862,12 @@ namespace UStallGUI.ViewModel
         public void Cleanup()
         {
             _watchdogTimer?.Stop();
-            StopRecordingInternal();
+            try
+            {
+                Task.Run(() => StopRecordingAsync(logToUi: false)).Wait(TimeSpan.FromSeconds(4));
+            }
+            catch { }
+
             _streamModel1?.Dispose();
             _streamModel2?.Dispose();
             _streamModel3?.Dispose();

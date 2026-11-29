@@ -71,10 +71,6 @@ Set the following parameters using **QGroundControl** or **Mission Planner**:
 ### RC Overrides & Dynamic Channel Map
 * `RC_OPTIONS` = `0` (Ensure Bit 5 [Ignore Overrides] is NOT set)
 * `RC_OVERRIDE_TIME` = `3.0` (Failsafe timeout in seconds for RC overrides)
-
-> [!NOTE]
-> In factory default ArduSub: `RCMAP_PITCH = 1` and `RCMAP_ROLL = 2`. In standard ArduCopter: `RCMAP_ROLL = 1` and `RCMAP_PITCH = 2`.
-> The Lua translation bridge `can_bridge.lua` dynamically reads `param:get('RCMAP_*')` at boot and auto-adapts to your configuration automatically.
 * `RCMAP_FORWARD` = `5` (Surge input)
 * `RCMAP_LATERAL` = `6` (Sway input)
 * `RCMAP_THROTTLE` = `3` (Heave input)
