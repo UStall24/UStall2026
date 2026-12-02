@@ -80,7 +80,8 @@ Set the following parameters using **QGroundControl** or **Mission Planner**:
 * `RCMAP_THROTTLE` = `3` (Heave input)
 * `RCMAP_YAW` = `4` (Yaw input)
 
-### External Depth Sensor (Bar30 / MS5837 on I2C Port)
+### Board Orientation & External Depth Sensor (Bar30 / MS5837 on I2C Port)
+* `AHRS_ORIENTATION` = `4` (`ROTATION_YAW_180` — Pixhawk 4 mounting arrow points to the rear of the ROV)
 * `BARO_PROBE_EXT` = `768` (Bitmask `256 | 512` enabling MS5837 + MS5803 external I2C pressure sensors for Bar30)
 * `BARO_EXT_BUS` = `1` (I2C bus number corresponding to external I2C port on Pixhawk 4)
 
@@ -92,36 +93,36 @@ ArduSub supports custom thruster geometries by configuring `SUB_FRAME_CUSTOM` (f
 
 
 
-### 3-Vertical Thruster Delta Formation (120°) + 3-Horizontal (Clockwise 1–6)
+### 3-Vertical Thruster Delta Formation (120°) + 3-Horizontal (Counter-Clockwise 1–6)
 *(Described in the Control Strategy Paper, Section 1.5)*
 
-Numbered **clockwise 1–6** looking from above with Front at 12 o'clock:
+Numbered **counter-clockwise 1–6** starting from Front-Left looking from above, with **Front (main camera)** at `M6`:
 * **Vertical Thrusters (M1, M3, M5):** Arranged symmetrically at 120°:
-  - **M1 (Front Center):** Pitch nose UP/DOWN (`+1.0` pitch), heave UP (`+1.0` throttle)
-  - **M3 (Rear Right):** Pitch nose (`-0.5` pitch), Roll LEFT (`-0.866` roll), heave UP (`+1.0` throttle)
-  - **M5 (Rear Left):** Pitch nose (`-0.5` pitch), Roll RIGHT (`+0.866` roll), heave UP (`+1.0` throttle)
-* **Horizontal Thrusters (M2, M4, M6):**
-  - **M2 (Front Right):** Forward/Backward (`+1.0` forward, `-1.0` yaw)
-  - **M4 (Rear Center):** Lateral Strafe (`+1.0` lateral)
-  - **M6 (Front Left):** Forward/Backward (`+1.0` forward, `+1.0` yaw)
+  - **M1 (Front Left):** Roll RIGHT (`+0.866` roll), Pitch UP (`+0.5` pitch), heave UP (`+1.0` throttle)
+  - **M3 (Rear Center):** Pitch DOWN (`-1.0` pitch), heave UP (`+1.0` throttle)
+  - **M5 (Front Right):** Roll LEFT (`-0.866` roll), Pitch UP (`+0.5` pitch), heave UP (`+1.0` throttle)
+* **Horizontal Thrusters (M2, M4, M6):** Arranged tangentially at 120° (decoupled Surge / Sway / Yaw):
+  - **M2 (Rear Left):** Forward (`+1.0` forward), Yaw RIGHT (`+1.0` yaw), Lateral (`-0.5` lateral)
+  - **M4 (Rear Right):** Forward (`+1.0` forward), Yaw LEFT (`-1.0` yaw), Lateral (`+0.5` lateral)
+  - **M6 (Front Center):** Lateral RIGHT (`+1.0` lateral), Yaw RIGHT (`+1.0` yaw)
 
-In `libraries/AP_Motors/AP_Motors6DOF.cpp`:
+In `libraries/AP_Motors/AP_Motors6DOF.cpp` (forked repo: `https://github.com/UStall24/ardusub`):
 ```cpp
 case SUB_FRAME_CUSTOM:
     // Format: add_motor_raw_6dof(motor_num, roll, pitch, yaw, throttle, forward, lateral, test_order);
-    // Clockwise 1..6 (1, 3, 5 = Vertical 120 deg Delta; 2, 4, 6 = Horizontal)
-    // Motor 1: Front-Center (Roll 0, Pitch +1.0, Heave +)
-    add_motor_raw_6dof(AP_MOTORS_MOT_1,  0.0f,    1.0f,  0.0f,  1.0f,  0.0f,  0.0f, 1);
-    // Motor 2: Forward Right (Forward +, Yaw -)
-    add_motor_raw_6dof(AP_MOTORS_MOT_2,  0.0f,    0.0f, -1.0f,  0.0f,  1.0f,  0.0f, 2);
-    // Motor 3: Rear-Right (Roll -, Pitch -0.5, Heave +)
-    add_motor_raw_6dof(AP_MOTORS_MOT_3, -0.866f, -0.5f,  0.0f,  1.0f,  0.0f,  0.0f, 3);
-    // Motor 4: Lateral Strafe (Lateral +)
-    add_motor_raw_6dof(AP_MOTORS_MOT_4,  0.0f,    0.0f,  0.0f,  0.0f,  0.0f,  1.0f, 4);
-    // Motor 5: Rear-Left (Roll +, Pitch -0.5, Heave +)
-    add_motor_raw_6dof(AP_MOTORS_MOT_5,  0.866f, -0.5f,  0.0f,  1.0f,  0.0f,  0.0f, 5);
-    // Motor 6: Forward Left (Forward +, Yaw +)
-    add_motor_raw_6dof(AP_MOTORS_MOT_6,  0.0f,    0.0f,  1.0f,  0.0f,  1.0f,  0.0f, 6);
+    // Counter-clockwise 1..6 (1, 3, 5 = Vertical 120 deg Delta; 2, 4, 6 = Horizontal 120 deg)
+    // Motor 1: Front-Left (Roll +, Pitch +0.5, Heave +)
+    add_motor_raw_6dof(AP_MOTORS_MOT_1,  0.866f,  0.5f,  0.0f,  1.0f,  0.0f,  0.0f, 1);
+    // Motor 2: Rear-Left (Forward +, Yaw +, Lateral -0.5)
+    add_motor_raw_6dof(AP_MOTORS_MOT_2,  0.0f,    0.0f,  1.0f,  0.0f,  1.0f, -0.5f, 2);
+    // Motor 3: Rear-Center (Roll 0, Pitch -1.0, Heave +)
+    add_motor_raw_6dof(AP_MOTORS_MOT_3,  0.0f,   -1.0f,  0.0f,  1.0f,  0.0f,  0.0f, 3);
+    // Motor 4: Rear-Right (Forward +, Yaw -, Lateral +0.5)
+    add_motor_raw_6dof(AP_MOTORS_MOT_4,  0.0f,    0.0f, -1.0f,  0.0f,  1.0f,  0.5f, 4);
+    // Motor 5: Front-Right (Roll -, Pitch +0.5, Heave +)
+    add_motor_raw_6dof(AP_MOTORS_MOT_5, -0.866f,  0.5f,  0.0f,  1.0f,  0.0f,  0.0f, 5);
+    // Motor 6: Front-Center / Lateral Strafe (Lateral +, Yaw +)
+    add_motor_raw_6dof(AP_MOTORS_MOT_6,  0.0f,    0.0f,  1.0f,  0.0f,  0.0f,  1.0f, 6);
     break;
 ```
 
@@ -183,6 +184,10 @@ All communication uses **11-bit standard CAN frames** at **125 kbps** between th
 | **PID Parameter (Get/Set)** | `150` | `151` | `1 B`: `[param_id]` = Get; `6 B`: `[param_id, save_flag, float32_le]` = Set | `6 B`: `[param_id, status, float32_le]` | Reads or saves indexed Attitude (`ATC_ANG_*`, `ATC_RAT_*`) and Depth Hold (`PSC_D_*`) PID parameters (`param_id` `1..22`) via `param:set_and_save` / `param:set` with range validation. |
 | **Update Cycle Time** | `160` | `161` | `1 B`: `[ms]` (`5..100`) | `[ms]` | Updates the Lua bridge loop interval in milliseconds (default `10 ms`). |
 | **Bench Motor Test** | `170` | `171` | `7 B`: `[M1..M6, dur_10ms]` | `[1]` = Done, `[0]` = Busy/Err | Temporarily switches to `MANUAL` (`19`), pulses selected motor PWM (respecting `SERVO1..6_FUNCTION` port mapping and `MOT_1..6_DIRECTION`) for `dur_10ms * 10 ms` (max `2000 ms`), then restores neutral (`1500 µs`) and prior arm/mode state. |
+| **IMU Stream Config (Get/Set)** | `180` | `181` | Empty (`0 B`) = Get; `2 B`: `[rate_hz, mask]` (`0..25 Hz`, `mask` bits: `0`=Att, `1`=Gyro, `2`=Accel) | `2 B`: `[rate_hz, mask]` | Configures periodic AHRS IMU telemetry streaming (`0 Hz` disables streaming; paused automatically during bench motor tests). |
+| **IMU Attitude Stream** | — | `182` | *None* | `7 B`: `[roll_i16, pitch_i16, yaw_i16, status_u8]` (LE) | Periodic AHRS Euler angles in `deg * 100` (`0.01°` resolution); `status_u8` bit `0` = `ahrs:healthy()`. |
+| **IMU Gyro Stream** | — | `183` | *None* | `6 B`: `[gx_i16, gy_i16, gz_i16]` (LE) | Periodic AHRS angular rates in `deg/s * 100` (`0.01 °/s` resolution). |
+| **IMU Accel Stream** | — | `184` | *None* | `6 B`: `[ax_i16, ay_i16, az_i16]` (LE) | Periodic AHRS linear acceleration in `m/s² * 100` (`0.01 m/s²` resolution). |
 
 * **Stick & Motor Byte Encoding:** `0` -> `1100 µs` (full reverse), `127`/`128` -> `1500 µs` (neutral with deadband), `255` -> `1900 µs` (full forward).
 
@@ -209,6 +214,8 @@ All communication uses **11-bit standard CAN frames** at **125 kbps** between th
    * Click **Disarm Thrusters** immediately after surfacing or before handling the ROV.
 5. **Thruster Config & Bench Testing (Optional):**
    * Open the **Thruster Config** tab to pull/apply per-thruster directions (`MOT_1..6_DIRECTION`), ESC port mappings (`OUT1–OUT6`), and per-axis gains (`Forward/Lateral/Heave/Yaw/Pitch/Roll`), or enter a target PWM (`1100–1900 µs`, default `1560 µs`) and click **Test** on `M1`–`M6` to pulse individual thrusters for `1.5 s`.
+6. **Live AHRS IMU Telemetry (Optional):**
+   * Open the **Telemetry** tab to stream live Pixhawk AHRS **Attitude** (Roll/Pitch/Yaw), **Gyroscope** (X/Y/Z in `°/s`), **Accelerometer** (X/Y/Z + magnitude `|a|` in `m/s²` and `g`), and AHRS health status at `5–25 Hz` (default `10 Hz`). Streaming starts automatically when the tab is opened and pauses when switching away to conserve CAN bandwidth.
 
 ---
 
@@ -229,8 +236,8 @@ lua ROV/pixhawk/test_bench/test_can_bridge.lua
 ```
 
 ### Test Bench Files:
-* `test_bench/mock_ardupilot.lua`: Comprehensive mock of all ArduSub Lua runtime globals (`CAN`, `CANFrame`, `rc`, `SRV_Channels`, `arming`, `vehicle`, `gcs`, `millis`, `param`).
-* `test_bench/run_test_bench.py`: Automated Python runner executing 33 end-to-end unit and stress tests.
+* `test_bench/mock_ardupilot.lua`: Comprehensive mock of all ArduSub Lua runtime globals (`CAN`, `CANFrame`, `rc`, `SRV_Channels`, `arming`, `vehicle`, `ahrs`, `gcs`, `millis`, `param`).
+* `test_bench/run_test_bench.py`: Automated Python runner executing 34 end-to-end unit and stress tests.
 * `test_bench/test_can_bridge.lua`: Standalone pure-Lua test runner (for SITL or local Lua CLI).
 
 ### Verified Test Cases:
@@ -267,3 +274,4 @@ lua ROV/pixhawk/test_bench/test_can_bridge.lua
 31. **Rapid Flight Mode Switching:** Verifies switching between `MANUAL`, `STABILIZE`, and `ALT_HOLD` takes effect immediately without being throttled by the 1 s retry timer.
 32. **Arm Guard During Bench Motor Test:** Verifies `ID 60` (Arm) is cleanly rejected while a direct bench motor test is active so test isolation and post-test disarm restoration remain intact.
 33. **Attitude & Depth Hold PID Get/Set & Validation (ID 150 -> 151):** Verifies IEEE 754 float32 Get/Set round-trips for indexed `ATC_*` / `PSC_D_*` PID parameters, live tuning while armed, and rejection of out-of-range, `NaN`, or unknown parameter IDs.
+34. **AHRS IMU Telemetry Streaming (ID 180 -> 181..184):** Verifies default-off config Get/Set, rate clamping (`0..25 Hz`), channel mask filtering, `int16` little-endian encoding of signed AHRS Attitude/Gyro/Accel values + health bit, rate throttling, and clean disable.
