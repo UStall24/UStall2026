@@ -8,183 +8,138 @@
              xmlns:viewmodel="clr-namespace:UStallGUI.ViewModel"
              mc:Ignorable="d"
              d:DesignHeight="600" d:DesignWidth="400" Background="White">
-
-    <UserControl.Resources>
-        <BooleanToVisibilityConverter x:Key="BoolToVis" />
-    </UserControl.Resources>
-    
     <Grid>
-		
-<!-- geändert: aus 5 Zeilen mit "Auto" das hier gemacht -->
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-<!-- entfernt: groupbox für Joint 2 und 3 entfernt, da diese nicht mehr vorhanden sind -->
-
-<!-- geändert: groupbox für Servo 1 geändert -->
-		<GroupBox Margin="5" Header="Servo 1 (ST3215)" Grid.Row="0">
-            <Grid Margin="5">
+        <GroupBox Margin="5" Header="Joint 2 + 3" Grid.Row="1">
+            <Grid>
                 <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
+                    <RowDefinition />
+                    <RowDefinition />
+                    <RowDefinition />
+                    <RowDefinition />
+                    <RowDefinition />
+                    <RowDefinition />
+                    <RowDefinition />
+                    <RowDefinition />
                 </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="126*" />
+                    <ColumnDefinition Width="126*" />
+                    <ColumnDefinition Width="18*" />
+                    <ColumnDefinition Width="109*"/>
                 </Grid.ColumnDefinitions>
 
- <!-- neu: Dropdown für Betriebsart (Index 0 = Handbetrieb als Standard, Index 1 = Automatikbetrieb) -->
-                <Label Content="Betriebsart:" Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" />
-                <ComboBox Grid.Row="0"
-                          Grid.Column="1"
-                          Width="140"
-                          Margin="10,5,10,5"
-                          HorizontalAlignment="Left"
-                          SelectedIndex="{Binding Servo01OperationModeIndex, Mode=TwoWay}">
-                    <ComboBoxItem Content="Handbetrieb" />
-                    <ComboBoxItem Content="Automatikbetrieb" />
-                </ComboBox>
+                <Label Content="Position" Grid.Row="0" Grid.Column="0" Margin="0,0,0,30" Grid.RowSpan="2" />
 
-                <Label Content="Steuerung:" Grid.Row="1" Grid.Column="0" VerticalAlignment="Center" />
+                <Button Grid.Row="0" Grid.Column="1"
+                        Content="J2 Step +"
+                        Margin="10,5,10,5"
+                        Command="{Binding GripperCommand}"
+                        CommandParameter="J2_INC" />
 
- <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Vertical">
-                    <!-- Handbetrieb: RepeatButton (sendet beim Halten) -->
-                    <StackPanel Orientation="Horizontal">
-                        <StackPanel.Style>
-                            <Style TargetType="StackPanel">
-                                <Setter Property="Visibility" Value="Visible" />
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsAutomaticMode}" Value="True">
-                                        <Setter Property="Visibility" Value="Collapsed" />
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </StackPanel.Style>
+                <Button Grid.Row="0" Grid.Column="2"
+                        Content="J3 Step +"
+                        Margin="10,5,10,5"
+                        Command="{Binding GripperCommand}"
+                        CommandParameter="J3_INC" Grid.ColumnSpan="2" />
 
-                        <RepeatButton Content="- close"
-                                      Width="60"
-                                      Margin="10,10,10,5"
-                                      Delay="150"
-                                      Interval="40"
-                                      Command="{Binding GripperCommand}"
-                                      CommandParameter="Servo01_DEC"
-                                      LostMouseCapture="ServoButton_LostMouseCapture" />
+                <Button Grid.Row="1" Grid.Column="1"
+                        Content="J2 Step -"
+                        Margin="10,5,10,5"
+                        Command="{Binding GripperCommand}"
+                        CommandParameter="J2_DEC" />
 
-                        <RepeatButton Content="+ open"
-                                      Width="60"
-                                      Margin="10,10,10,5"
-                                      Delay="150"
-                                      Interval="40"
-                                      Command="{Binding GripperCommand}"
-                                      CommandParameter="Servo01_INC"
-                                      LostMouseCapture="ServoButton_LostMouseCapture" />
-                    </StackPanel>
+                <Button Grid.Row="1" Grid.Column="2"
+                        Content="J3 Step -"
+                        Margin="10,5,10,5"
+                        Command="{Binding GripperCommand}"
+                        CommandParameter="J2_DEC" Grid.ColumnSpan="2" />
 
-                    <!-- Automatikbetrieb: Normale Buttons (feuern exakt 1x pro Klick) -->
-                    <StackPanel Orientation="Horizontal"
-                                Visibility="{Binding IsAutomaticMode, Converter={StaticResource BoolToVis}}">
-                        <Button Content="- close"
-                                Width="60"
-                                Margin="10,10,10,5"
-                                Command="{Binding GripperCommand}"
-                                CommandParameter="Servo01_DEC" />
-
-                        <Button Content="+ open"
-                                Width="60"
-                                Margin="10,10,10,5"
-                                Command="{Binding GripperCommand}"
-                                CommandParameter="Servo01_INC" />
-                    </StackPanel>
-
-                    <Button Content="Stopp"
-                            Width="140"
-                            Margin="10,0,10,10"
-                            HorizontalAlignment="Left"
-                            Command="{Binding GripperCommand}"
-                            CommandParameter="Servo01_STOP"
-                            Visibility="{Binding IsAutomaticMode, Converter={StaticResource BoolToVis}}" />
-                </StackPanel>
-
-<!-- geändert: Geschwindigkeit auf 0..100 % (100 % = Max) umgestellt und an Servo01VelPct gebunden -->
-                <Label Content="Geschwindigkeit [%]:" Grid.Row="2" Grid.Column="0" VerticalAlignment="Center" />
+                <Label Content="Speed" Grid.Row="2" Grid.Column="0" Margin="0,0,0,26" Grid.RowSpan="2" />
                 <xctk:IntegerUpDown
                     Grid.Row="2"
                     Grid.Column="1"
                     Minimum="0"
-                    Maximum="100"
+                    Maximum="255"
                     Width="80"
-                    Value="{Binding Servo01VelPct, Mode=TwoWay}"
-                    Increment="5"
-                    HorizontalAlignment="Left"
-                    Margin="5" />
-                
-<!-- neu: 1. separates Zahlenfeld: Drehmomentlimit beim Öffnen (0..100%) -->
-                <Label Content="Drehmomentlimit Öffnen [%]:" Grid.Row="3" Grid.Column="0" VerticalAlignment="Center" />
-                <xctk:IntegerUpDown
-                    Grid.Row="3"
-                    Grid.Column="1"
-                    Minimum="0"
-                    Maximum="100"
-                    Width="80"
-                    Value="{Binding Servo01TorqueLimitOpenPct, Mode=TwoWay}"
-                    Increment="5"
-                    HorizontalAlignment="Left"
-                    Margin="5" />
+                    Value="{Binding Joint2Speed, Mode=TwoWay}"
+                    Increment="1"
+                    Margin="23,5,23,5" />
 
-<!-- neu: 2. separates Zahlenfeld: Drehmomentlimit beim Schließen (0..100 %) -->
-                <Label Content="Drehmomentlimit Schließen [%]:" Grid.Row="4" Grid.Column="0" VerticalAlignment="Center" />
-                <xctk:IntegerUpDown
-                    Grid.Row="4"
-                    Grid.Column="1"
-                    Minimum="0"
-                    Maximum="100"
-                    Width="80"
-                    Value="{Binding Servo01TorqueLimitClosePct, Mode=TwoWay}"
-                    Increment="5"
-                    HorizontalAlignment="Left"
-                    Margin="5" />
+                <Button Grid.Row="1" Grid.Column="2"
+                Content="J3 Step -"
+                Margin="10,5,10,5"
+                Command="{Binding GripperCommand}"
+                CommandParameter="J3_DEC" Grid.ColumnSpan="2" />
 
-                <!-- neu: Anzeige der aktuellen Soll-Position in Grad -->
-                <Label Content="Target Position [°]:" Grid.Row="5" Grid.Column="0" VerticalAlignment="Center" />
-                <Label Content="{Binding Servo01Position, FallbackValue='0'}" Grid.Row="5" Grid.Column="1" Margin="5" />
-                
-<!-- geändert: Position verschoben -->
-                <Label Content="Current Position [°]" Grid.Row="6" Grid.Column="0" VerticalAlignment="Center" />
-                <Label Content="{Binding ActualServo01Position, FallbackValue='XXX'}" Grid.Row="6" Grid.Column="1" Margin="5" FontWeight="Bold" />
+                <Label Content="Current Position J2" Grid.Row="3" Grid.Column="0" Margin="0,0,0,26" Grid.RowSpan="2" />
+                <Label Content="{Binding ActualJoint2Position, FallbackValue='XXX'}" Grid.Row="3" Grid.Column="2" Grid.ColumnSpan="2" Margin="0,0,0,26" Grid.RowSpan="2" />
 
- <!-- [NEU] Live-Anzeige der aktuellen Motorlast in % & Abschalt-Status (Grid.Row="6") -->
-                <Label Content="Aktuelle Last [%]:" Grid.Row="7" Grid.Column="0" VerticalAlignment="Center" />
-                <StackPanel Grid.Row="7" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="5">
-                    <TextBlock Text="{Binding ActualServo01TorquePct, FallbackValue='0'}" FontWeight="Bold" />
-                    <TextBlock Text=" %   (" />
-                    <TextBlock Text="{Binding Servo01StatusText, FallbackValue='OK'}" FontWeight="SemiBold" />
-                    <TextBlock Text=")" />
-                </StackPanel>
+                <Label Content="Current Position J3" Grid.Row="4" Grid.Column="0" Margin="0,0,0,26" Grid.RowSpan="2" />
+                <Label Content="{Binding ActualJoint3Position, FallbackValue='XXX'}" Grid.Row="4" Grid.Column="2" Grid.ColumnSpan="2" Margin="0,0,0,26" Grid.RowSpan="2" />
+                <Label Content="Current Temperature" Grid.Row="5" Grid.Column="0" Margin="0,0,0,26" Grid.RowSpan="2" />
+                <Label Content="{Binding Joint2and3Temperature, FallbackValue='XX °C'}" Grid.Row="5" Grid.Column="2" Grid.ColumnSpan="2" Margin="0,0,0,26" Grid.RowSpan="2" />
 
-                <!-- neu: Button zum direkten Zurückfahren auf Mittelstellung (0°) -->
-                <Button Content="Center (0°)"
-                        Grid.Row="8"
-                        Grid.Column="1"
-						Width="150"
-						HorizontalAlignment="Left"
-                        Margin="5,10,5,5"
+                <Label Content="Current Humidity" Grid.Row="6" Grid.Column="0" Grid.RowSpan="2" />
+                <Label Content="{Binding Joint2and3Humidity, FallbackValue='XX %'}" Grid.Row="6" Grid.Column="2" Grid.ColumnSpan="2" Grid.RowSpan="2" />
+            </Grid>
+        </GroupBox>
+        <GroupBox Margin="5" Header="Joint 1" Grid.Row="0">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition />
+                    <RowDefinition />
+                    <RowDefinition />
+                    <RowDefinition />
+                    <RowDefinition />
+                    <RowDefinition />
+                    <RowDefinition />
+                    <RowDefinition />
+                </Grid.RowDefinitions>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition />
+                    <ColumnDefinition />
+                    <ColumnDefinition />
+                </Grid.ColumnDefinitions>
+
+                <Label Content="Position" Grid.Row="0" Grid.Column="0" />
+
+                <Button Grid.Row="0" Grid.Column="1"
+                        Content="J1 Step +"
+                        Margin="10,5"
                         Command="{Binding GripperCommand}"
-                        CommandParameter="Servo01_CENTER" />
-			
-			</Grid>
+                        CommandParameter="J1_INC" />
+
+                <Button Grid.Row="1" Grid.Column="1"
+                        Content="J1 Step -"
+                        Margin="10,5"
+                        Command="{Binding GripperCommand}"
+                        CommandParameter="J1_DEC" />
+
+                <Label Content="Speed" Grid.Row="2" Grid.Column="0" />
+                <xctk:IntegerUpDown
+                    Grid.Row="2"
+                    Grid.Column="1"
+                    Minimum="0"
+                    Maximum="255"
+                    Width="80"
+                    Value="{Binding Joint1Speed, Mode=TwoWay}"
+                    Increment="1"
+                    HorizontalAlignment="Stretch"
+                    Margin="5" />
+                <Label Content="Current Position J1" Grid.Row="3" Grid.Column="0" />
+                <Label Content="{Binding ActualJoint1Position, FallbackValue='XXX'}" Grid.Row="3" Grid.Column="2" />
+            </Grid>
         </GroupBox>
 
-<!-- Greifer-Grafik unterhalb der Steuerung (äußeres Grid, Zeile 1) -->
-        <Viewbox Stretch="Uniform" Grid.Row="1">
+        <Viewbox Stretch="Uniform" Grid.Row="4">
             <Image Source="/Media/MechProA.png" Margin="10" />
         </Viewbox>
     </Grid>
