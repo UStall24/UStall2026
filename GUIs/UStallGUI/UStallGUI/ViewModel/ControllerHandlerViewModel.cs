@@ -1,4 +1,4 @@
-﻿using GalaSoft.MvvmLight;
+using GalaSoft.MvvmLight;
 using GalaSoft.MvvmLight.Command;
 using SharpDX.XInput;
 using System;
@@ -54,14 +54,28 @@ namespace UStallGUI.ViewModel
             get => sendControllerValues;
             set
             {
-                Set(ref sendControllerValues, value);
+                if (Set(ref sendControllerValues, value))
+                {
+                    SetupHandlerViewModel.Instance?.NotifyControllerSendStateChanged(value);
+                }
             }
         }
 
-        public static bool UseDynamicThrottle = false;
+        /// <summary>
+        /// Active flight mode sent with controller frames:
+        /// Manual (CAN ID 90 -> ArduSub MANUAL),
+        /// Stabilize (CAN ID 100 -> ArduSub STABILIZE),
+        /// DepthHold (CAN ID 110 -> ArduSub ALT_HOLD).
+        /// </summary>
+        public static FlightMode CurrentFlightMode = FlightMode.Stabilize;
 
-        private readonly int pollingFrequency = 200;
-        private readonly int sendingDividor = 1;
+        /// <summary>
+        /// Global max thruster speed limit (0..100%) applied to all outgoing thruster commands.
+        /// </summary>
+        public static int MaxThrusterSpeedPercent = 100;
+
+        // 50 Hz (20 ms interval) matches ArduSub update rate without saturating the 125 kbps CAN bus
+        private readonly int pollingFrequency = 50;
         private bool keepPolling = false;
 
         // Properties for binding
@@ -91,8 +105,7 @@ namespace UStallGUI.ViewModel
         private async Task ControllerTimerCallback()
         {
             keepPolling = true;
-            int delayMs = pollingFrequency > 0 ? 1000 / pollingFrequency : 10;
-            int dividorCounter = 0;
+            int delayMs = pollingFrequency > 0 ? 1000 / pollingFrequency : 20;
 
             try
             {
@@ -100,29 +113,17 @@ namespace UStallGUI.ViewModel
                 {
                     CurrentControllerModel.UpdateControllerValues();
 
-                    if (dividorCounter == 0)
+                    // Respect Control Input toggle (Off mutes both Controller and Keyboard drive frames)
+                    if (can != null && can.IsOpen && sendControllerValues)
                     {
-                        var command = UseDynamicThrottle
-                            ? SendAddressesControlUnit.ApplyControllerValues_Dyn
-                            : SendAddressesControlUnit.ApplyControllerValues;
-
-                        var payload = GetMappedPayload();
-
-                        // Allow sending if either Controller or Keyboard is active
-                        if (sendControllerValues || EnableKeyboardInput)
+                        var command = CurrentFlightMode switch
                         {
-                            can.SendFrame((ushort)command, payload);
-                            Console.WriteLine($"[TX: Driving] {string.Join(", ", payload)}");
-                        }
-                        else
-                        {
-                            Console.WriteLine($"[Not sending: Driving] {string.Join(", ", payload)}");
-                        }
-                        dividorCounter = sendingDividor;
-                    }
-                    else
-                    {
-                        dividorCounter--;
+                            FlightMode.Manual => SendAddressesControlUnit.ApplyControllerValues_Manual,
+                            FlightMode.DepthHold => SendAddressesControlUnit.ApplyControllerValues_DepthHold,
+                            _ => SendAddressesControlUnit.ApplyControllerValues_Stabilize,
+                        };
+
+                        can.SendFrame((ushort)command, GetMappedPayload());
                     }
 
                     RaisePropertyChanged(nameof(CurrentControllerModel));
@@ -212,13 +213,13 @@ namespace UStallGUI.ViewModel
                 11 => EnableKeyboardInput ? (byte)(127 + ((IsKeyDown(VK_W) ? 1 : 0) - (IsKeyDown(VK_S) ? 1 : 0)) * 127) : (byte)127,
 
                 // 12 (Keyboard A/D -> D is right/positive, A is left/negative)
-                12 => (byte)(127 + ((IsKeyDown(VK_D) ? 1 : 0) - (IsKeyDown(VK_A) ? 1 : 0)) * 127),
+                12 => EnableKeyboardInput ? (byte)(127 + ((IsKeyDown(VK_D) ? 1 : 0) - (IsKeyDown(VK_A) ? 1 : 0)) * 127) : (byte)127,
 
-                // 13 (Keyboard Q/R -> Q is positive, R is negative)
-                13 => (byte)(127 + ((IsKeyDown(VK_Q) ? 1 : 0) - (IsKeyDown(VK_E) ? 1 : 0)) * 127),
+                // 13 (Keyboard Q/E -> Q is positive, E is negative)
+                13 => EnableKeyboardInput ? (byte)(127 + ((IsKeyDown(VK_Q) ? 1 : 0) - (IsKeyDown(VK_E) ? 1 : 0)) * 127) : (byte)127,
 
                 // 14 (Keyboard X/Y -> X is positive, Y is negative)
-                14 => (byte)(127 + ((IsKeyDown(VK_X) ? 1 : 0) - (IsKeyDown(VK_Y) ? 1 : 0)) * 127),
+                14 => EnableKeyboardInput ? (byte)(127 + ((IsKeyDown(VK_X) ? 1 : 0) - (IsKeyDown(VK_Y) ? 1 : 0)) * 127) : (byte)127,
 
                 _ => 127
             };

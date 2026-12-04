@@ -1,4 +1,4 @@
-﻿<UserControl x:Class="UStallGUI.View.QuickSetupView"
+<UserControl x:Class="UStallGUI.View.QuickSetupView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
@@ -6,41 +6,90 @@
              xmlns:local="clr-namespace:UStallGUI.View"
              xmlns:viewmodel="clr-namespace:UStallGUI.ViewModel"
              mc:Ignorable="d"
-             d:DesignHeight="650" d:DesignWidth="400" Background="White"
+             d:DesignHeight="650" d:DesignWidth="400" Background="Transparent"
              d:DataContext="{d:DesignInstance Type=viewmodel:QuickSetupViewModel}">
-    <StackPanel Margin="10" VerticalAlignment="Top">
+    <UserControl.Resources>
+        <Style x:Key="QuickArmedBadgeStyle" TargetType="Border">
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="6,3" />
+            <Setter Property="Margin" Value="5,4,5,4" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Background" Value="#FFD4EDDA" />
+            <Setter Property="BorderBrush" Value="#FF28A745" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsArmed}" Value="True">
+                    <Setter Property="Background" Value="#FFF8D7DA" />
+                    <Setter Property="BorderBrush" Value="#FFDC3545" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="QuickArmedTextStyle" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="#FF155724" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsArmed}" Value="True">
+                    <Setter Property="Foreground" Value="#FF721C24" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Resources>
+    <StackPanel Margin="0" VerticalAlignment="Top">
 
-        <!-- Driving Unit Quick Setup -->
-        <GroupBox Header="Driving Unit Quick Setup" Margin="0,0,0,10">
+        <!-- Pixhawk Quick Setup -->
+        <GroupBox Header="Pixhawk Quick Setup" Margin="0,0,0,6">
             <Grid>
                 <Grid.RowDefinitions>
-                    <RowDefinition />
-                    <RowDefinition />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition />
                     <ColumnDefinition />
                 </Grid.ColumnDefinitions>
-                <Button Content="Init Thrusters" Command="{Binding InitThrusters_Command}" Margin="5" />
-                <Button Content="Check Connection" Command="{Binding CheckConnection_Command}" Margin="5" Grid.Column="1" />
+                <Border Grid.Row="0" Grid.ColumnSpan="2" Style="{StaticResource QuickArmedBadgeStyle}">
+                    <TextBlock Text="{Binding ArmedStatusText}" Style="{StaticResource QuickArmedTextStyle}" />
+                </Border>
+                <Button Content="Connect CAN" Command="{Binding ConnectToPixhawk_Command}" Margin="5" Grid.Row="1" Grid.Column="0" />
+                <Button Content="Health Ping" Command="{Binding CheckConnection_Command}" Margin="5" Grid.Row="1" Grid.Column="1" />
+                <Button Content="Arm Thrusters" Command="{Binding ArmThrusters_Command}" Margin="5" Grid.Row="2" Grid.Column="0" />
+                <Button Content="Disarm Thrusters" Command="{Binding DisarmThrusters_Command}" Margin="5" Grid.Row="2" Grid.Column="1" />
+                <Label Content="Flight Mode:" Grid.Row="3" Grid.Column="0" Margin="5,6,5,4" VerticalAlignment="Center"
+                       ToolTip="MANUAL: Direct open-loop control (no attitude/depth hold). STABILIZE: Attitude hold. DEPTH_HOLD: Automatic depth + attitude hold." />
+                <ComboBox Grid.Row="3" Grid.Column="1" Margin="5,6,5,4"
+                          SelectedIndex="{Binding SelectedFlightModeIndex, Mode=TwoWay}"
+                          ToolTip="MANUAL: Direct open-loop control (no attitude/depth hold). STABILIZE: Attitude hold. DEPTH_HOLD: Automatic depth + attitude hold.">
+                    <ComboBoxItem Content="MANUAL" />
+                    <ComboBoxItem Content="STABILIZE" />
+                    <ComboBoxItem Content="DEPTH_HOLD" />
+                </ComboBox>
+                <Label Content="Speed Limit:"
+                       Grid.Row="4" Grid.Column="0" Margin="5,4,5,4" VerticalAlignment="Center"
+                       ToolTip="Global max thruster speed limit (0-100%) applied to all thruster outputs." />
+                <Grid Grid.Row="4" Grid.Column="1" Margin="5,4,5,4" VerticalAlignment="Center">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Slider Grid.Column="0" VerticalAlignment="Center"
+                            Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="False"
+                            Value="{Binding MaxThrusterSpeedPercent, Mode=TwoWay}"
+                            ToolTip="Global max thruster speed limit (0-100%) applied to all thruster outputs." />
+                    <TextBlock Grid.Column="1" Margin="6,0,0,0" MinWidth="36" VerticalAlignment="Center" TextAlignment="Right"
+                               Text="{Binding MaxThrusterSpeedPercent, StringFormat={}{0}%}" />
+                </Grid>
             </Grid>
         </GroupBox>
 
         <!-- Controller Quick Setup -->
-        <GroupBox Header="Controller Quick Setup">
+        <GroupBox Header="Controller Quick Setup" Margin="0">
             <Grid>
-                <Grid.RowDefinitions>
-                    <RowDefinition />
-                    <RowDefinition />
-                </Grid.RowDefinitions>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition />
-                    <ColumnDefinition />
-                    <ColumnDefinition />
-                    <ColumnDefinition />
-                </Grid.ColumnDefinitions>
                 <Button Content="Connect to Controller"
-                        Command="{Binding ConnectToController_Command}" Margin="5" Grid.ColumnSpan="99" />
+                        Command="{Binding ConnectToController_Command}" Margin="5" />
             </Grid>
         </GroupBox>
     </StackPanel>
