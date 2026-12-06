@@ -4,10 +4,12 @@
 -- Usage: lua test_can_bridge.lua (or inside ArduPilot SITL)
 -- Project: UStall ROV 2026
 
-local script_dir = "./"
-local info = debug.getinfo(1, "S")
-if info and info.source and info.source:sub(1,1) == "@" then
-    script_dir = info.source:sub(2):match("(.*[/\\])") or "./"
+local script_dir = TEST_SCRIPT_DIR or "./"
+if not TEST_SCRIPT_DIR and debug and debug.getinfo then
+    local info = debug.getinfo(1, "S")
+    if info and info.source and info.source:sub(1, 1) == "@" then
+        script_dir = info.source:sub(2):match("(.*[/\\])") or "./"
+    end
 end
 local mock = dofile(script_dir .. "mock_ardupilot.lua")
 
@@ -61,13 +63,27 @@ run_case("Health Ping (ID 40 -> 41 [1, armed, mode])", function()
     assert_eq(f:data(2), vehicle:get_mode(), "Flight mode")
 end)
 
-run_case("Init Connection (ID 50 -> 51 [1])", function()
-    CAN.dev1:push_rx(50, {})
+run_case("Mode Switch with 0-Byte Drive Frame Preserves RC Overrides", function()
+    CAN.dev1:push_rx(60, {0})
     update()
-    local f = table.remove(CAN.dev1.tx_queue, 1)
-    assert_true(f ~= nil)
-    assert_eq(f:id_signed(), 51)
-    assert_eq(f:data(0), 1)
+    CAN.dev1:push_rx(100, {255, 127, 127, 127, 127, 127})
+    update()
+    assert_eq(rc:get_channel(5).override_pwm, 1900, "RC5 Forward active")
+    assert_eq(vehicle:get_mode(), 0, "Mode STABILIZE")
+
+    -- 0-byte frame on ID 110 switches to ALT_HOLD without neutralizing RC5
+    CAN.dev1:push_rx(110, {})
+    update()
+    assert_eq(vehicle:get_mode(), 2, "Switched to ALT_HOLD")
+    assert_eq(rc:get_channel(5).override_pwm, 1900, "RC5 Forward preserved (no neutral glitch)")
+
+    -- Legacy removed IDs (50, 80, 160) produce no replies
+    CAN.dev1.tx_queue = {}
+    CAN.dev1:push_rx(50, {})
+    CAN.dev1:push_rx(80, {})
+    CAN.dev1:push_rx(160, {20})
+    update()
+    assert_eq(#CAN.dev1.tx_queue, 0, "Legacy IDs 50/80/160 ignored")
 end)
 
 run_case("Init Thrusters Arming (ID 60 -> 61, Mode 0)", function()
@@ -330,16 +346,18 @@ run_case("Emergency Disarm Cancels Active Motor Test (ID 70)", function()
     assert_eq(#CAN.dev1.tx_queue, 0, "No stale ID 171 after cancelled test")
 end)
 
-run_case("Empty Cycle Time Frame Ignores Stale Buffer (ID 160)", function()
-    CAN.dev1:push_rx(40, {50})
-    update()
+run_case("Remapped ESC Port Routes Motor Test Correctly (SERVO2=33)", function()
+    local _, st1 = param_set("SERVO2_FUNCTION", 33, 1, 1)
+    local _, st2 = param_set("SERVO1_FUNCTION", 34, 1, 2)
+    assert_eq(st1, 1)
+    assert_eq(st2, 1)
     CAN.dev1.tx_queue = {}
 
-    CAN.dev1:push_rx(160, {})
-    local _, delay = update()
-    assert_eq(delay, 10, "Must keep 10 ms cycle time")
-    local f = table.remove(CAN.dev1.tx_queue, 1)
-    assert_true(f ~= nil and f:id_signed() == 161 and f:data(0) == 10)
+    -- Pulse M1 (now mapped to OUT2 / channel index 1)
+    CAN.dev1:push_rx(170, {160, 128, 128, 128, 128, 128, 50})
+    update()
+    assert_true(SRV_Channels.outputs[1] ~= nil and SRV_Channels.outputs[1].pwm > 1550, "M1 routed to OUT2 (chan 1)")
+    assert_eq(SRV_Channels.outputs[0].pwm, 1500, "OUT1 (M2) remains neutral")
 end)
 
 run_case("Motor Config Directions & ESC Port Mapping (Unified Param 120 -> 121)", function()
@@ -558,7 +576,214 @@ run_case("Safety Guards, Actual Arm Mode, Yaw Wrap & IMU Idle Pause", function()
     assert_eq(rc:get_channel(3).override_pwm, 1600, "Auto-surface RC3 compensated to 1600 us at 50% speed limit")
 end)
 
+run_case("Initial Load & GCS Greeting", function()
+    local saw_loaded = false
+    local saw_ready = false
+    for _, m in ipairs(gcs.messages) do
+        if m.text:find("ROV CAN bridge", 1, true) and m.text:find("loaded", 1, true) then
+            saw_loaded = true
+        end
+        if m.text:find("driver ready on", 1, true) then
+            saw_ready = true
+        end
+    end
+    assert_true(saw_loaded, "GCS greeting message expected")
+    assert_true(saw_ready, "CAN driver ready message expected")
+end)
+
+run_case("Watchdog Recovery on New Drive Frame", function()
+    CAN.dev1:push_rx(60, {0})
+    update()
+    CAN.dev1:push_rx(100, {255, 127, 127, 127, 127, 127})
+    update()
+    assert_eq(rc:get_channel(5).override_pwm, 1900)
+
+    mock.advance_time(600)
+    update()
+    assert_eq(rc:get_channel(5).override_pwm, 1500, "Watchdog neutralized RC5")
+
+    -- New drive frame immediately clears watchdog and restores control
+    mock.advance_time(20)
+    CAN.dev1:push_rx(100, {0, 127, 127, 127, 127, 127})
+    update()
+    assert_eq(rc:get_channel(5).override_pwm, 1100, "RC5 resumed after watchdog")
+end)
+
+run_case("Long-Run Streaming Heap Stability (500 Ticks)", function()
+    CAN.dev1:push_rx(60, {0})
+    update()
+    CAN.dev1.tx_queue = {}
+
+    collectgarbage("collect")
+    local mem_before = collectgarbage("count")
+    for i = 1, 500 do
+        mock.advance_time(10)
+        CAN.dev1:push_rx(100, {127 + (i % 50), 127, 127, 127, 127, 127})
+        update()
+        CAN.dev1.tx_queue = {}
+    end
+    collectgarbage("collect")
+    local mem_after = collectgarbage("count")
+    assert_true((mem_after - mem_before) < 5.0, "Memory growth must stay negligible (< 5 KB)")
+end)
+
+run_case("Mode Switch Retry After 1s When Initially Rejected", function()
+    CAN.dev1:push_rx(60, {0})
+    update()
+    assert_eq(vehicle:get_mode(), 0)
+
+    -- Block mode switch initially (e.g. Bar30 sensor delay)
+    vehicle.mode_change_allowed = false
+    CAN.dev1:push_rx(110, {127, 127, 127, 127, 127, 127})
+    update()
+    assert_eq(vehicle:get_mode(), 0, "Mode stays 0 while rejected")
+
+    -- Re-allow mode switch; retry must stay throttled before 1000 ms, then succeed at >= 1000 ms
+    vehicle.mode_change_allowed = true
+    mock.advance_time(200)
+    CAN.dev1:push_rx(110, {127, 127, 127, 127, 127, 127})
+    update()
+    assert_eq(vehicle:get_mode(), 0, "Retry throttled inside 1000 ms window")
+
+    mock.advance_time(900)
+    CAN.dev1:push_rx(110, {127, 127, 127, 127, 127, 127})
+    update()
+    assert_eq(vehicle:get_mode(), 2, "Mode switch succeeded on 1s retry")
+end)
+
+run_case("Drive Frames Ignored During Active Motor Test", function()
+    CAN.dev1:push_rx(170, {160, 128, 128, 128, 128, 128, 100})
+    update()
+    assert_eq(vehicle:get_mode(), 19, "In MANUAL during motor test")
+
+    mock.advance_time(100)
+    CAN.dev1:push_rx(100, {255, 255, 255, 255, 255, 255})
+    update()
+    assert_eq(vehicle:get_mode(), 19, "Drive frame must not change mode during motor test")
+    assert_eq(rc:get_channel(5).override_pwm, 1500, "Drive frame must not override RC5 during motor test")
+end)
+
+run_case("Dynamic RCMAP Auto-Detection (Custom Channel Map)", function()
+    -- Remap Forward->RC1, Lateral->RC2, Throttle->RC4, Yaw->RC3, Pitch->RC5, Roll->RC6
+    param_set("RCMAP_FORWARD", 1, 1, 1)
+    param_set("RCMAP_LATERAL", 2, 1, 2)
+    param_set("RCMAP_THROTTLE", 4, 1, 3)
+    param_set("RCMAP_YAW", 3, 1, 4)
+    param_set("RCMAP_PITCH", 5, 1, 5)
+    param_set("RCMAP_ROLL", 6, 1, 6)
+
+    CAN.dev1:push_rx(60, {0})
+    update()
+    CAN.dev1:push_rx(100, {255, 0, 255, 0, 127, 127})
+    update()
+    assert_eq(rc:get_channel(1).override_pwm, 1900, "Custom RCMAP_FORWARD=1")
+    assert_eq(rc:get_channel(2).override_pwm, 1100, "Custom RCMAP_LATERAL=2")
+    assert_eq(rc:get_channel(4).override_pwm, 1900, "Custom RCMAP_THROTTLE=4")
+    assert_eq(rc:get_channel(3).override_pwm, 1100, "Custom RCMAP_YAW=3")
+end)
+
+run_case("Concurrent Overlapping Motor Test Rejected Cleanly", function()
+    CAN.dev1:push_rx(170, {160, 128, 128, 128, 128, 128, 100})
+    update()
+    CAN.dev1.tx_queue = {}
+
+    mock.advance_time(100)
+    CAN.dev1:push_rx(170, {128, 160, 128, 128, 128, 128, 50})
+    update()
+    local f = table.remove(CAN.dev1.tx_queue, 1)
+    assert_true(f ~= nil and f:id_signed() == 171 and f:data(0) == 0, "Overlapping motor test must return 0")
+    assert_eq(SRV_Channels.outputs[1].pwm, 1500, "Second motor must remain neutral")
+end)
+
+run_case("Heartbeat ACK Idle Keep-Alive & 30s Max Auto-Surface Disarm", function()
+    CAN.dev1:push_rx(60, {0})
+    update()
+    CAN.dev1.tx_queue = {}
+
+    -- Reply to 3 consecutive pings with ID 40 [2] while idle -> must NOT auto-surface
+    for _ = 1, 3 do
+        mock.advance_time(2000)
+        update()
+        local p = table.remove(CAN.dev1.tx_queue, 1)
+        assert_true(p ~= nil and p:id_signed() == 41 and p:data(0) == 2, "Heartbeat ping sent")
+        CAN.dev1:push_rx(40, {2})
+        update()
+        assert_eq(rc:get_channel(3).override_pwm, 1500, "Idle ACK keeps heave neutral")
+    end
+
+    -- Now stop replying -> 2 missed pings trigger auto-surface, then 30s max duration disarms
+    for _ = 1, 3 do
+        mock.advance_time(2000)
+        update()
+    end
+    assert_eq(rc:get_channel(3).override_pwm, 1550, "Auto-surface active")
+
+    mock.advance_time(30000)
+    update()
+    assert_eq(arming:is_armed(), false, "Disarmed after 30s max surface duration")
+    assert_eq(rc:get_channel(3).override_pwm, 0, "RC overrides released after auto-surface disarm")
+end)
+
+run_case("Motor Test Failure Restores Prior Mode & Disarms", function()
+    vehicle._mode = 2 -- ALT_HOLD before test
+    -- 1. Arm failure during motor test
+    arming.arm_allowed = false
+    CAN.dev1:push_rx(170, {160, 128, 128, 128, 128, 128, 50})
+    update()
+    local f1 = table.remove(CAN.dev1.tx_queue, 1)
+    assert_true(f1 ~= nil and f1:id_signed() == 171 and f1:data(0) == 0, "Arm failure returns 0")
+    assert_eq(arming:is_armed(), false, "Remains disarmed")
+    assert_eq(vehicle:get_mode(), 2, "Restored ALT_HOLD mode after arm failure")
+    arming.arm_allowed = true
+
+    -- 2. SRV_Channels output error during motor test
+    SRV_Channels.fail_output = true
+    CAN.dev1:push_rx(170, {160, 128, 128, 128, 128, 128, 50})
+    update()
+    local f2 = table.remove(CAN.dev1.tx_queue, 1)
+    assert_true(f2 ~= nil and f2:id_signed() == 171 and f2:data(0) == 0, "Output failure returns 0")
+    assert_eq(arming:is_armed(), false, "Disarmed after output failure")
+    assert_eq(vehicle:get_mode(), 2, "Restored ALT_HOLD mode after output failure")
+    SRV_Channels.fail_output = false
+end)
+
+run_case("External GCS Arm Resets Watchdog & Heartbeat Timers Cleanly", function()
+    -- Advance time while disarmed so old timestamps are stale
+    mock.advance_time(10000)
+    arming._armed = true
+    CAN.dev1.tx_queue = {}
+    update()
+
+    -- Immediately after external arm, watchdog must not trip and no heartbeat should fire yet
+    assert_eq(rc:get_channel(5).override_pwm, 0, "No false watchdog override on external arm")
+    assert_eq(#CAN.dev1.tx_queue, 0, "No immediate heartbeat burst on external arm")
+
+    -- After 600 ms with no CAN drive frames, watchdog trips cleanly
+    mock.advance_time(600)
+    update()
+    assert_eq(rc:get_channel(5).override_pwm, 1500, "Watchdog trips cleanly after 500 ms")
+end)
+
+run_case("External GCS Disarm Cancels Active Motor Test", function()
+    CAN.dev1:push_rx(170, {160, 128, 128, 128, 128, 128, 100})
+    update()
+    assert_eq(arming:is_armed(), true)
+    CAN.dev1.tx_queue = {}
+
+    -- External disarm mid-test
+    mock.advance_time(200)
+    arming._armed = false
+    update()
+    assert_eq(SRV_Channels.outputs[0].pwm, 1500, "Motor output neutralized on external disarm")
+
+    -- Advance past original test duration -> must NOT emit stale ID 171 completion
+    mock.advance_time(1000)
+    update()
+    assert_eq(#CAN.dev1.tx_queue, 0, "No stale ID 171 after external disarm")
+end)
+
 print(string.rep("=", 72))
 print(string.format("Pure Lua Test Results: %d PASSED, %d FAILED", passed, failed))
 print(string.rep("=", 72))
-if failed > 0 then os.exit(1) end
+TEST_FAILED_COUNT = failed
+if failed > 0 and not TEST_NO_OS_EXIT then os.exit(1) end

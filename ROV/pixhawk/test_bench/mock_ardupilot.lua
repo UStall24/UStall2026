@@ -198,7 +198,15 @@ SRV_Channels = {
     outputs = {}, -- chan (0-indexed) -> { pwm = ..., timeout_ms = ... }
     fail_output = false,
     find_channel = function(self, func_num)
-        -- k_motor1 (33) .. k_motor6 (38) mapped to 0..5
+        -- Look up live SERVO1..6_FUNCTION parameters first (mirrors real ArduSub)
+        if param and param.get then
+            for port = 1, 6 do
+                local fn = param:get("SERVO" .. tostring(port) .. "_FUNCTION")
+                if fn and math.floor(fn) == func_num then
+                    return port - 1
+                end
+            end
+        end
         if func_num >= 33 and func_num <= 38 then
             return func_num - 33
         end
@@ -380,6 +388,12 @@ function M.reset_state()
     vehicle._mode = 0
     vehicle.mode_change_allowed = true
     ahrs:set_state(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -9.81, true)
+    param.params["RCMAP_PITCH"]      = 1
+    param.params["RCMAP_ROLL"]       = 2
+    param.params["RCMAP_THROTTLE"]   = 3
+    param.params["RCMAP_YAW"]        = 4
+    param.params["RCMAP_FORWARD"]    = 5
+    param.params["RCMAP_LATERAL"]    = 6
     param.params["MOT_PWM_MIN"] = 1100
     param.params["MOT_PWM_MAX"] = 1900
     for m = 1, 6 do

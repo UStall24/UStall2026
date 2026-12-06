@@ -36,6 +36,8 @@ namespace UStallGUI.ViewModel
             _valueText = FormatFloat(defaultValue);
         }
 
+        public float? LastSyncedValue { get; private set; }
+
         public static string FormatFloat(float value) =>
             value.ToString("0.####", CultureInfo.InvariantCulture);
 
@@ -43,6 +45,20 @@ namespace UStallGUI.ViewModel
         {
             ValueText = FormatFloat(value);
         }
+
+        public void SetSyncedValue(float value)
+        {
+            LastSyncedValue = value;
+            ValueText = FormatFloat(value);
+        }
+
+        public void ClearSynced()
+        {
+            LastSyncedValue = null;
+        }
+
+        public bool MatchesSynced(float value) =>
+            LastSyncedValue.HasValue && MathF.Abs(LastSyncedValue.Value - value) <= 1e-5f;
 
         public void ResetToDefault()
         {
@@ -73,7 +89,6 @@ namespace UStallGUI.ViewModel
 
         #region Pixhawk Setup
 
-        private byte _updateInterval = 10;
         private int _controlType = 1;
         private string _comPort = "Auto";
         private readonly object _telemetryLock = new();
@@ -209,12 +224,6 @@ namespace UStallGUI.ViewModel
             QuickSetupViewModel.Instance?.NotifyFlightModeChanged();
         }
 
-        public byte UpdateInterval // in ms
-        {
-            get => _updateInterval;
-            set => Set(ref _updateInterval, value);
-        }
-
         /// <summary>
         /// 0 = Off, 1 = Controller
         /// </summary>
@@ -246,8 +255,6 @@ namespace UStallGUI.ViewModel
         public RelayCommand ConnectToPixhawk_Command { get; }
         public RelayCommand ArmThrusters_Command { get; }
         public RelayCommand DisarmThrusters_Command { get; }
-        public RelayCommand ApplyUpdateInterval_Command { get; }
-        public RelayCommand ResetWatchdog_Command { get; }
         public RelayCommand HealthCommand { get; }
 
         #endregion Pixhawk Setup
@@ -433,8 +440,11 @@ namespace UStallGUI.ViewModel
 
             try
             {
-                await Task.Delay(120, cts.Token);
-                await SendSpeedLimitAsync(percent);
+                await Task.Delay(350, cts.Token);
+                if (_lastSyncedSpeedLimitPercent != percent)
+                {
+                    await SendSpeedLimitAsync(percent);
+                }
             }
             catch (TaskCanceledException)
             {
@@ -460,9 +470,6 @@ namespace UStallGUI.ViewModel
 
             ArmThrusters_Command = new RelayCommand(() => _ = ArmThrustersAsync(), () => CanArm);
             DisarmThrusters_Command = new RelayCommand(() => _ = DisarmThrustersAsync(), () => CanDisarm);
-            ApplyUpdateInterval_Command = new RelayCommand(() => _ = ApplyUpdateIntervalAsync());
-            ResetWatchdog_Command = new RelayCommand(() => _ = ResetWatchdogAsync());
-
             ConnectToPixhawk_Command = new RelayCommand(() => _ = ConnectToControlUnitAsync(), () => CanConnect);
             HealthCommand = new RelayCommand(() => _ = SendHealthMessageAsync());
 
@@ -522,6 +529,22 @@ namespace UStallGUI.ViewModel
 
         private void UpdateConfig() => ConfigLoader.UpdateConfigGUI(currentConfig);
 
+        private bool EnsureCanOpen(bool forceReopen = false)
+        {
+            if (can == null)
+            {
+                can = new UsbCANWrapper();
+                can.TelemetryReceived += OnPixhawkTelemetryReceived;
+            }
+            else if (forceReopen || !can.IsOpen)
+            {
+                can.ConnectToCanAdapter(force: forceReopen);
+            }
+
+            ComPort = !string.IsNullOrEmpty(can.ComPort) ? can.ComPort : "Not Connected";
+            return can.IsOpen;
+        }
+
         public async Task ConnectToControlUnitAsync()
         {
             if (_isConnecting || _isArming)
@@ -532,20 +555,7 @@ namespace UStallGUI.ViewModel
             try
             {
                 bool wasAlreadyOpen = can != null && can.IsOpen;
-                if (can == null)
-                {
-                    can = new UsbCANWrapper();
-                    can.TelemetryReceived += OnPixhawkTelemetryReceived;
-                }
-                else
-                {
-                    can.ConnectToCanAdapter();
-                }
-
-                ComPort = !string.IsNullOrEmpty(can.ComPort) ? can.ComPort : "Not Connected";
-
-                // Check if the adapter is connected before proceeding
-                if (can == null || !can.IsOpen)
+                if (!EnsureCanOpen())
                 {
                     MainWindowViewModel.Instance.LogToControlBox("USB serial CAN adapter not connected.");
                     MainWindowViewModel.Instance.UpdateConnectionStatusLCE(LceConnectionStatus.ErrorConnecting);
@@ -553,35 +563,23 @@ namespace UStallGUI.ViewModel
                 }
 
                 MainWindowViewModel.Instance.UpdateConnectionStatusLCE(LceConnectionStatus.Connecting);
-                var initResp = await SendAndWaitForResponseAsync(
-                    (ushort)SendAddressesControlUnit.InitConnection,
-                    (ushort)RecieveAddressesControlUnit.InitConnection,
-                    null,
-                    500);
 
-                bool ok = (initResp.Length > 0 && initResp[0] == 1) || await can.TestConnectionAsync(500);
+                // Single Health probe (ID 40 -> 41) verifies link AND syncs armed state + active mode
+                bool ok = await can.TestConnectionAsync(500);
 
                 // If the port was already open (e.g. wedged CH340 USB-serial adapter) and didn't reply, force-reopen once
                 if (!ok && wasAlreadyOpen)
                 {
                     MainWindowViewModel.Instance.LogToControlBox("No reply on open port — reopening USB-CAN adapter...");
-                    if (can.ConnectToCanAdapter(force: true) && can.IsOpen)
+                    if (EnsureCanOpen(forceReopen: true))
                     {
-                        ComPort = !string.IsNullOrEmpty(can.ComPort) ? can.ComPort : "Not Connected";
-                        initResp = await SendAndWaitForResponseAsync(
-                            (ushort)SendAddressesControlUnit.InitConnection,
-                            (ushort)RecieveAddressesControlUnit.InitConnection,
-                            null,
-                            500);
-                        ok = (initResp.Length > 0 && initResp[0] == 1) || await can.TestConnectionAsync(500);
+                        ok = await can.TestConnectionAsync(500);
                     }
                 }
 
                 if (ok)
                 {
                     MainWindowViewModel.Instance.UpdateConnectionStatusLCE(LceConnectionStatus.Connected);
-                    // Probe health once so armed state & active ArduSub mode are synced immediately
-                    await can.TestConnectionAsync(300);
                     MainWindowViewModel.Instance.LogToControlBox($"Connected to Pixhawk on {ComPort} ({ArmedStatusText}).");
                     // Only apply the GUI's selected flight mode when disarmed; when reconnecting to an
                     // already-armed ROV, sync the GUI mode silently so the 50 Hz controller loop does
@@ -599,7 +597,7 @@ namespace UStallGUI.ViewModel
                             SyncSelectedFlightModeSilently(mapped);
                         }
                     }
-                    // Pull persisted motor config, axis gains, and global speed limit from Pixhawk
+                    // Pull persisted motor config, axis gains, speed limit, and PIDs from Pixhawk
                     if (App.Instance?.ControlParamterHandlerViewModelGetter != null)
                     {
                         await App.Instance.ControlParamterHandlerViewModelGetter.PullFromPixhawkAsync();
@@ -664,6 +662,9 @@ namespace UStallGUI.ViewModel
             // Keep the shared UsbCANWrapper instance intact so other ViewModels don't hold stale references
             IsArmed = false;
             _lastSyncedSpeedLimitPercent = null;
+            foreach (var pid in _allPidParams)
+                pid.ClearSynced();
+            App.Instance?.ControlParamterHandlerViewModelGetter?.ClearSyncedCache();
             ComPort = "Disconnected";
         }
 
@@ -685,19 +686,7 @@ namespace UStallGUI.ViewModel
             NotifyActionBusyChanged();
             try
             {
-                if (can == null)
-                {
-                    can = new UsbCANWrapper();
-                    can.TelemetryReceived += OnPixhawkTelemetryReceived;
-                }
-                else if (!can.IsOpen)
-                {
-                    can.ConnectToCanAdapter();
-                }
-
-                ComPort = !string.IsNullOrEmpty(can.ComPort) ? can.ComPort : "Not Connected";
-
-                if (can == null || !can.IsOpen)
+                if (!EnsureCanOpen())
                 {
                     MainWindowViewModel.Instance.LogToControlBox("Cannot arm thrusters: USB-CAN adapter not connected.");
                     return;
@@ -722,6 +711,10 @@ namespace UStallGUI.ViewModel
                     MainWindowViewModel.Instance.UpdateConnectionStatusLCE(LceConnectionStatus.Connected);
                     if (actualMode != modePayload[0])
                     {
+                        if (TryMapArduSubModeToFlightMode(actualMode) is FlightMode mapped)
+                        {
+                            SyncSelectedFlightModeSilently(mapped);
+                        }
                         MainWindowViewModel.Instance.LogToControlBox(
                             $"Thrusters ARMED in {FormatArduSubMode(actualMode)} (requested {FormatArduSubMode(modePayload[0])} was not accepted — check depth sensor / mode requirements).");
                     }
@@ -795,80 +788,6 @@ namespace UStallGUI.ViewModel
 
         #endregion Arm / Disarm Thrusters
 
-        #region Update Interval
-
-        private async Task ApplyUpdateIntervalAsync()
-        {
-            try
-            {
-                if (can == null || !can.IsOpen)
-                {
-                    MainWindowViewModel.Instance.LogToControlBox("Cannot update cycle time: CAN not open.");
-                    return;
-                }
-
-                byte targetInterval = Math.Clamp(UpdateInterval, (byte)5, (byte)100);
-                UpdateInterval = targetInterval;
-
-                byte[] resp = await SendAndWaitForResponseAsync(
-                    (ushort)SendAddressesControlUnit.UpdateCycleTime,
-                    (ushort)RecieveAddressesControlUnit.UpdateCycleTime,
-                    new byte[] { targetInterval },
-                    300);
-
-                if (resp.Length > 0)
-                {
-                    UpdateInterval = resp[0];
-                    MainWindowViewModel.Instance.LogToControlBox($"Pixhawk CAN bridge cycle time updated to {resp[0]} ms.");
-                }
-                else
-                {
-                    MainWindowViewModel.Instance.LogToControlBox("Updating cycle time failed (no response).");
-                }
-            }
-            catch (Exception ex)
-            {
-                MainWindowViewModel.Instance?.LogToControlBox($"Update cycle time error: {ex.Message}");
-            }
-        }
-
-        #endregion Update Interval
-
-        #region Watchdog Reset
-
-        private async Task ResetWatchdogAsync()
-        {
-            try
-            {
-                if (can == null || !can.IsOpen)
-                {
-                    MainWindowViewModel.Instance.LogToControlBox("Cannot reset watchdog: CAN not open.");
-                    return;
-                }
-
-                byte[] response = await SendAndWaitForResponseAsync(
-                    (ushort)SendAddressesControlUnit.ResetWatchdog,
-                    (ushort)RecieveAddressesControlUnit.ResetWatchdog,
-                    null,
-                    300);
-
-                if (response.Length != 0 && response[0] == 0x01)
-                {
-                    MainWindowViewModel.Instance.LogToControlBox("Pixhawk Watchdog reset successful.");
-                }
-                else
-                {
-                    MainWindowViewModel.Instance.LogToControlBox("Watchdog reset failed.");
-                }
-            }
-            catch (Exception ex)
-            {
-                MainWindowViewModel.Instance?.LogToControlBox($"Reset watchdog error: {ex.Message}");
-            }
-        }
-
-        #endregion Watchdog Reset
-
         #region Flight Mode & Speed Limit Helpers
 
         private static byte GetArduSubModeByte(FlightMode mode) => mode switch
@@ -890,7 +809,8 @@ namespace UStallGUI.ViewModel
                 _ => SendAddressesControlUnit.ApplyControllerValues_Stabilize,
             };
 
-            can.SendFrame((ushort)cmd, new byte[] { 127, 127, 127, 127, 127, 127 });
+            // 0-byte frame switches flight mode without injecting a neutral-stick glitch
+            can.SendFrame((ushort)cmd, Array.Empty<byte>());
         }
 
         public static int ComputeSpeedLimitPercent(float pwmMin, float pwmMax)
@@ -1026,7 +946,7 @@ namespace UStallGUI.ViewModel
                     {
                         if (string.Equals(pid.Name, name, StringComparison.OrdinalIgnoreCase))
                         {
-                            pid.SetValue(res.Value);
+                            pid.SetSyncedValue(res.Value);
                             break;
                         }
                     }
@@ -1090,7 +1010,7 @@ namespace UStallGUI.ViewModel
                     var res = await can.GetParamAsync(item.Name, 400);
                     if (res.Ok)
                     {
-                        item.SetValue(res.Value);
+                        item.SetSyncedValue(res.Value);
                         okCount++;
                     }
                 }
@@ -1137,22 +1057,29 @@ namespace UStallGUI.ViewModel
             PidSync_Enabled = false;
             try
             {
+                int changedCount = 0;
                 int okCount = 0;
                 for (int i = 0; i < _allPidParams.Length; i++)
                 {
                     var item = _allPidParams[i];
+                    if (item.MatchesSynced(parsedValues[i]))
+                        continue;
+
+                    changedCount++;
                     var res = await can.SetParamAsync(item.Name, parsedValues[i], saveToFlash: true, 400);
                     if (res.Ok)
                     {
-                        item.SetValue(res.Value);
+                        item.SetSyncedValue(res.Value);
                         okCount++;
                     }
                 }
 
-                if (okCount == _allPidParams.Length)
-                    MainWindowViewModel.Instance?.LogToControlBox($"Applied & saved {okCount}/{_allPidParams.Length} PID parameters to Pixhawk.");
+                if (changedCount == 0)
+                    MainWindowViewModel.Instance?.LogToControlBox("All PID parameters already match Pixhawk (nothing to write).");
+                else if (okCount == changedCount)
+                    MainWindowViewModel.Instance?.LogToControlBox($"Applied & saved {okCount} changed PID parameter(s) to Pixhawk.");
                 else
-                    MainWindowViewModel.Instance?.LogToControlBox($"PID apply incomplete ({okCount}/{_allPidParams.Length} confirmed - check CAN link).");
+                    MainWindowViewModel.Instance?.LogToControlBox($"PID apply incomplete ({okCount}/{changedCount} confirmed - check CAN link).");
             }
             catch (Exception ex)
             {

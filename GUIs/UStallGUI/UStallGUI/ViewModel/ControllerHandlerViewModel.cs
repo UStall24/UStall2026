@@ -180,8 +180,9 @@ namespace UStallGUI.ViewModel
 
         private void SendDriveFrameIfReady()
         {
-            // Respect Control Input toggle (Off mutes both Controller and Keyboard drive frames)
-            if (can != null && can.IsOpen && sendControllerValues)
+            // Only stream 50 Hz drive frames when armed and Control Input is active
+            // (avoids wasting ~45% of 125 kbps CAN bus bandwidth while disarmed)
+            if (can != null && can.IsOpen && sendControllerValues && (SetupHandlerViewModel.Instance?.IsArmed ?? false))
             {
                 var command = CurrentFlightMode switch
                 {

@@ -7,36 +7,17 @@
 --
 -- PURPOSE:
 --   Translates raw CAN frames from the topside PC GUI (via USB-CAN adapter)
---   into ArduSub RC channel overrides, motor test commands, and arm/disarm actions.
---   Enables closed-loop attitude stabilization (STABILIZE) and depth hold (ALT_HOLD)
---   directly inside ArduSub while keeping topside CAN protocol 100% backwards-compatible.
---
--- REQUIRED ARDUSUB PARAMETERS (Set in QGroundControl / Mission Planner):
---   SCR_ENABLE       = 1       (Enable Lua scripting)
---   SCR_HEAP_SIZE    = 102400  (Allocate 100 KB heap for Lua scripts)
---   CAN_P1_DRIVER    = 1       (Enable CAN Port 1)
---   CAN_D1_PROTOCOL  = 10      (Set CAN Driver 1 protocol to 10 = Scripting)
---   CAN_P1_BITRATE   = 125000  (Match USB-CAN adapter bitrate: 125000 bps)
---   CAN_P2_DRIVER    = 2       (Optional: Assign CAN Port 2 to Driver 2 for tether backup)
---   CAN_D2_PROTOCOL  = 12      (Optional: Set CAN Driver 2 protocol to 12 = Scripting2)
---   CAN_P2_BITRATE   = 125000  (Optional: CAN Port 2 bitrate: 125000 bps)
---   BRD_SAFETY_DEFLT = 0       (Disable Pixhawk physical safety switch button)
---   ARMING_SKIPCHK   = 1048062 (Skip pre-arm checks in ArduSub for bench testing, or -1 to skip all)
---   FLTMODE_CH       = 0       (Disable RC flight mode channel so overrides don't conflict)
---   FS_THR_ENABLE    = 0       (Disable throttle/radio failsafe when no physical RC receiver)
---   RC_OPTIONS       = 0       (Ensure bit 5 is 0 so RC overrides are NOT ignored)
---   RC_OVERRIDE_TIME = 3.0     (Timeout in seconds before ArduSub releases RC override)
---   MOT_SAFE_DISARM  = 0       (Output neutral 1500 us while disarmed so Blue Robotics Basic ESCs initialize at boot)
+--   into ArduSub RC channel overrides, motor tests, parameter R/W, IMU telemetry,
+--   and arm/disarm actions.
 --
 -- FLIGHT MODES (ArduSub):
---   0  = STABILIZE (Attitude stabilization via IMU: eliminates roll/pitch tipping and tether twist)
+--   0  = STABILIZE (Attitude stabilization via IMU)
 --   2  = ALT_HOLD  (Depth hold via external pressure sensor Bar30/MS5837)
 --   19 = MANUAL    (Direct open-loop manual thrust, no sensor feedback)
---
 -- ==============================================================================
 
 local SCRIPT_NAME    = "ROV CAN bridge"
-local SCRIPT_VERSION = "1.8"
+local SCRIPT_VERSION = "1.9"
 
 -- CAN Driver handles (lazy initialized in update loop to prevent boot race conditions)
 local can_dev1       = nil
@@ -50,29 +31,25 @@ local tx_frame       = nil
 -- ==============================================================================
 local C = {
     CAN_BUFFER_SIZE        = 25,
+    CAN_TX_TIMEOUT_US      = 30000, -- 30 ms deadline (safe for 125 kbps burst TX)
+    CYCLE_TIME_MS          = 10,    -- Fixed 100 Hz loop
 
     -- IDs received from PC Topside GUI (GUI -> Pixhawk)
     RX_HEALTH              = 40,
-    RX_INIT_CONN           = 50,
     RX_INIT_THRUSTERS      = 60,
     RX_DEINIT_THRUST       = 70,
-    RX_RESET_ERR           = 80,
     RX_CTRL_MANUAL         = 90,
     RX_CTRL_STABILIZE      = 100,
     RX_CTRL_DEPTH_HOLD     = 110,
     RX_PARAM               = 120,
-    RX_UPDATE_CYCLE        = 160,
     RX_TEST_MOTOR          = 170,
     RX_IMU_CONFIG          = 180,
 
     -- IDs sent to PC Topside GUI (Pixhawk -> GUI)
     TX_HEALTH              = 41,
-    TX_INIT_CONN           = 51,
     TX_INIT_THRUSTERS      = 61,
     TX_DEINIT_THRUST       = 71,
-    TX_RESET_ERR           = 81,
     TX_PARAM               = 121,
-    TX_UPDATE_CYCLE        = 161,
     TX_TEST_MOTOR          = 171,
     TX_IMU_CONFIG          = 181,
     TX_IMU_ATT             = 182,
@@ -93,9 +70,6 @@ local C = {
     HEALTH_ROV_PING        = 2,
 
     -- AHRS IMU Telemetry constants
-    IMU_MASK_ATT           = 1,
-    IMU_MASK_GYRO          = 2,
-    IMU_MASK_ACCEL         = 4,
     IMU_MASK_ALL           = 7,
     IMU_MAX_RATE_HZ        = 25,
     IMU_IDLE_TIMEOUT_MS    = 15000,
@@ -111,8 +85,6 @@ local C = {
     SURFACE_THROTTLE_PWM   = 1550,
     MAX_SURFACE_DURATION_MS= 30000,
     MAX_MOTOR_TEST_MS      = 2000,
-    MIN_CYCLE_TIME_MS      = 5,
-    MAX_CYCLE_TIME_MS      = 100,
     MODE_RETRY_INTERVAL_MS = 1000,
 }
 
@@ -120,48 +92,30 @@ local C = {
 -- non-bridge traffic such as DroneCAN or gripper frames never hijacks active_can_dev)
 local BRIDGE_RX_IDS = {
     [C.RX_HEALTH]          = true,
-    [C.RX_INIT_CONN]       = true,
     [C.RX_INIT_THRUSTERS]  = true,
     [C.RX_DEINIT_THRUST]   = true,
-    [C.RX_RESET_ERR]       = true,
     [C.RX_CTRL_MANUAL]     = true,
     [C.RX_CTRL_STABILIZE]  = true,
     [C.RX_CTRL_DEPTH_HOLD] = true,
     [C.RX_PARAM]           = true,
-    [C.RX_UPDATE_CYCLE]    = true,
     [C.RX_TEST_MOTOR]      = true,
     [C.RX_IMU_CONFIG]      = true,
 }
 
+-- Drive CAN ID -> ArduSub flight mode lookup
+local DRIVE_ID_TO_MODE = {
+    [C.RX_CTRL_STABILIZE]  = 0,  -- STABILIZE
+    [C.RX_CTRL_DEPTH_HOLD] = 2,  -- ALT_HOLD
+    [C.RX_CTRL_MANUAL]     = 19, -- MANUAL
+}
+
 -- ==============================================================================
--- Channel Mapping: CAN Payload Bytes -> ArduSub RC Channels
+-- Channel Mapping & Caches
 -- ==============================================================================
--- In UStall GUI (ControllerHandlerViewModel.cs):
---   data[1] = Forward / Backward
---   data[2] = Left / Right (Lateral)
---   data[3] = Up / Down (Throttle / Heave)
---   data[4] = Yaw
---   data[5] = Pitch  (from ControllerMappings[4])
---   data[6] = Roll   (from ControllerMappings[5])
---
--- In ArduSub standard RC Channels (RCMAP defaults):
---   RC1 = Roll or Pitch depending on ArduSub parameter RCMAP_ROLL / RCMAP_PITCH
---   RC2 = Pitch or Roll
---   RC3 = Throttle (RCMAP_THROTTLE = 3)
---   RC4 = Yaw      (RCMAP_YAW = 4)
---   RC5 = Forward  (RCMAP_FORWARD = 5)
---   RC6 = Lateral  (RCMAP_LATERAL = 6)
---
--- This script dynamically queries ArduSub parameters on boot and auto-adapts!
--- Default fallback mapping:
---   data[1] (FB)      -> RC5
---   data[2] (LR)      -> RC6
---   data[3] (UD)      -> RC3
---   data[4] (Yaw)     -> RC4
---   data[5] (Pitch)   -> RC2
---   data[6] (Roll)    -> RC1
+-- Payload bytes: [FB, LR, UD, Yaw, Pitch, Roll] -> ArduSub RCMAP channels
 local control_channels = {5, 6, 3, 4, 2, 1}
 local rc_channels_initialized = false
+local rc_channels = {}
 
 local function init_rc_channels()
     if rc_channels_initialized then return true end
@@ -173,14 +127,12 @@ local function init_rc_channels()
         local ch_pitch = param:get('RCMAP_PITCH')
         local ch_roll  = param:get('RCMAP_ROLL')
         if ch_fwd and ch_lat and ch_thr and ch_yaw and ch_pitch and ch_roll then
-            control_channels = {
-                math.floor(ch_fwd),
-                math.floor(ch_lat),
-                math.floor(ch_thr),
-                math.floor(ch_yaw),
-                math.floor(ch_pitch),
-                math.floor(ch_roll)
-            }
+            control_channels[1] = math.floor(ch_fwd)
+            control_channels[2] = math.floor(ch_lat)
+            control_channels[3] = math.floor(ch_thr)
+            control_channels[4] = math.floor(ch_yaw)
+            control_channels[5] = math.floor(ch_pitch)
+            control_channels[6] = math.floor(ch_roll)
             rc_channels_initialized = true
             return true
         end
@@ -188,8 +140,6 @@ local function init_rc_channels()
     return false
 end
 
--- Cache RC_Channel userdata to avoid per-tick memory allocations and GC spikes
-local rc_channels = {}
 local function get_rc_channel(ch_num)
     if not rc_channels[ch_num] then
         rc_channels[ch_num] = rc:get_channel(ch_num)
@@ -197,53 +147,35 @@ local function get_rc_channel(ch_num)
     return rc_channels[ch_num]
 end
 
--- Pre-cached physical servo output channels for Motors 1..6 (0-indexed)
--- Maps function k_motor1 (33) .. k_motor6 (38) to actual SERVO output index
+-- Physical servo output channels for Motors 1..6 (0-indexed, k_motor1=33 .. k_motor6=38)
 local motor_channels = {0, 1, 2, 3, 4, 5}
-local motor_channels_initialized = false
 
-local function init_motor_channels()
-    if motor_channels_initialized then return true end
-    if SRV_Channels and SRV_Channels.find_channel then
-        local any_found = false
-        for i = 0, 5 do
-            local found = SRV_Channels:find_channel(33 + i)
-            if found then
-                motor_channels[i + 1] = found
-                any_found = true
-            else
-                motor_channels[i + 1] = i
-            end
-        end
-        if any_found then
-            motor_channels_initialized = true
-            return true
-        end
+local function refresh_motor_channels()
+    for i = 0, 5 do
+        local found = (SRV_Channels and SRV_Channels.find_channel) and SRV_Channels:find_channel(33 + i)
+        motor_channels[i + 1] = found or i
     end
-    return false
 end
 
--- Reusable static buffer for frame reception (zero heap allocations during streaming)
-local rx_data = {0, 0, 0, 0, 0, 0, 0, 0}
-
--- Pre-allocated static response buffers (zero heap allocations during TX)
-local tx_ack_payload  = {}
-local tx_resp_single  = {0}
-local tx_arm_resp     = {0, 0}    -- [ok (0/1), actual_mode]
-local tx_health_status= {0, 0, 0} -- [marker (1=probe/2=ping), armed (0/1), mode]
-local axis_gains      = {100, 100, 100, 100, 100, 100} -- [FB, LR, UD, Yaw, Pitch, Roll] in %
+-- Pre-allocated static buffers (zero heap allocations during streaming)
+local rx_data          = {0, 0, 0, 0, 0, 0, 0, 0}
+local tx_ack_payload   = {}
+local tx_resp_single   = {0}
+local tx_arm_resp      = {0, 0}    -- [ok (0/1), actual_mode]
+local tx_health_status = {0, 0, 0} -- [marker (1=probe/2=ping), armed (0/1), mode]
+local axis_gains       = {100, 100, 100, 100, 100, 100} -- [FB, LR, UD, Yaw, Pitch, Roll] in %
 
 -- Generic Parameter Protocol state & pre-allocated TX/RX buffers (CAN ID 120 -> 121)
 local param_io = {
-    seq       = -1,
-    name_len  = 0,
-    name_buf  = {},
-    tx_resp   = {0, 0, 0, 0, 0, 0}, -- [seq, status, float32_le (4 B)]
+    seq      = -1,
+    name_len = 0,
+    name_buf = {},
+    tx_resp  = {0, 0, 0, 0, 0, 0}, -- [seq, status, float32_le (4 B)]
 }
 
 -- AHRS IMU telemetry streaming state & pre-allocated zero-GC TX buffers
 local imu = {
-    rate_hz     = 0,  -- 0 = disabled until enabled by topside via RX_IMU_CONFIG (180)
+    rate_hz     = 0,
     interval_ms = 0,
     mask        = C.IMU_MASK_ALL,
     last_tx_ms  = 0,
@@ -253,7 +185,7 @@ local imu = {
     buf_accel   = {0, 0, 0, 0, 0, 0},    -- [ax_i16, ay_i16, az_i16]
 }
 
--- Load persisted per-axis gains from SCR_USER1..SCR_USER6 (stored as gain + 1 in 1..101; 0 = factory unset -> 100%)
+-- Load persisted per-axis gains from SCR_USER1..SCR_USER6 (stored as gain + 1 in 1..101; 0 = unset -> 100%)
 local function init_axis_gains()
     if param and param.get then
         for i = 1, C.CONTROL_DLC do
@@ -268,7 +200,7 @@ local function init_axis_gains()
 end
 
 -- ==============================================================================
--- Helper Functions & State
+-- Time Helpers & State
 -- ==============================================================================
 local function now_ms()
     local m = millis()
@@ -280,19 +212,16 @@ local function now_ms()
     return 0
 end
 
--- Safe elapsed time calculation avoiding 32-bit unsigned wrap-around issues
-local function elapsed_ms(since)
-    local now = now_ms()
-    if now >= since then
-        return now - since
-    else
-        -- Unsigned 32-bit millisecond counter wrap-around (approx every 49.7 days)
-        return (now + 0x100000000 - since)
+-- Safe 32-bit unsigned elapsed time calculation
+local function elapsed_ms(now, since)
+    local diff = now - since
+    if diff < 0 then
+        diff = diff + 0x100000000
     end
+    return diff
 end
 
-local cycle_time_ms             = 10
-local max_speed_percent         = 100
+local max_speed_percent = 100
 
 -- Load persisted global speed limit from MOT_PWM_MIN / MOT_PWM_MAX (symmetric around 1500 us)
 local function init_speed_limit()
@@ -311,81 +240,48 @@ local function init_speed_limit()
     end
 end
 
--- Refresh cached motor_channels[] from live SRV_Channels and SERVO1..6_FUNCTION parameters (k_motor1=33 .. k_motor6=38)
-local function refresh_motor_channels_from_params()
-    if SRV_Channels and SRV_Channels.find_channel then
-        for i = 0, 5 do
-            local found = SRV_Channels:find_channel(33 + i)
-            if found then
-                motor_channels[i + 1] = found
-                motor_channels_initialized = true
-            else
-                motor_channels[i + 1] = i
-            end
-        end
-    else
-        for i = 0, 5 do
-            motor_channels[i + 1] = i
-        end
-    end
-    if param and param.get then
-        for port = 1, 6 do
-            local fn = param:get("SERVO" .. tostring(port) .. "_FUNCTION")
-            if fn and fn >= 33 and fn <= 38 then
-                motor_channels[math.floor(fn) - 32] = port - 1
-                motor_channels_initialized = true
-            end
-        end
-    end
-end
+local boot_now               = now_ms()
+local last_ctrl_ms           = boot_now
+local last_rx_ms             = boot_now
+local watchdog_tripped       = true
+local watchdog_warned        = false
+local last_heartbeat_tx_ms   = 0
+local missed_heartbeats      = 0
+local heartbeat_awaiting     = false
+local auto_surface_active    = false
+local auto_surface_start_ms  = 0
+local motor_test_active      = false
+local motor_test_start_ms    = 0
+local motor_test_dur_ms      = 0
+local saved_mode_before_test = 0
+local was_armed_before_test  = false
+local was_armed              = false
+local last_mode_change_ms    = 0
+local last_requested_mode    = -1
 
-local last_ctrl_ms              = now_ms()
-local last_rx_ms                = now_ms()
-local watchdog_tripped          = true
-local watchdog_warned           = false
-local last_heartbeat_tx_ms      = 0
-local missed_heartbeats         = 0
-local heartbeat_awaiting        = false
-local auto_surface_active       = false
-local auto_surface_start_ms     = 0
-local motor_test_active         = false
-local motor_test_start_ms       = 0
-local motor_test_dur_ms         = 0
-local saved_mode_before_test    = 0
-local was_armed_before_test     = false
-local was_armed                 = false
-local last_mode_change_ms       = 0
-local last_requested_mode       = -1
-
+-- ==============================================================================
+-- CAN TX Helpers
+-- ==============================================================================
 local function to_uint32(val)
-    if uint32_t then
-        return uint32_t(val)
-    end
-    return val
+    return uint32_t and uint32_t(val) or val
 end
 
--- File-scoped CAN frame writer helper (zero closure heap allocation)
 local function raw_write_frame(dev, frame, id, payload, len)
     frame:id(to_uint32(id))
     for i = 1, len do
         frame:data(i - 1, payload[i])
     end
     frame:dlc(len)
-    return dev:write_frame(frame, 5000)
+    return dev:write_frame(frame, C.CAN_TX_TIMEOUT_US)
 end
 
--- Transmit standard 11-bit CAN frame (reuses tx_frame to avoid GC allocations)
 local function send_can(id, payload)
     payload = payload or tx_ack_payload
     local len = #payload
-    if len > 8 then
-        return false
-    end
+    if len > 8 then return false end
 
     local dev = active_can_dev or can_dev1 or can_dev2
-    if not dev then
-        return false
-    end
+    if not dev then return false end
 
     if not tx_frame then
         local ok, f = pcall(CANFrame)
@@ -397,20 +293,17 @@ local function send_can(id, payload)
     return ok and result ~= false
 end
 
--- Transmit a 1-byte CAN response using the pre-allocated static buffer
 local function send_u8(id, val)
     tx_resp_single[1] = val
     return send_can(id, tx_resp_single)
 end
 
--- Transmit 2-byte arm response on TX_INIT_THRUSTERS (61): [ok (0/1), actual_mode]
 local function send_arm_resp(ok_flag)
     tx_arm_resp[1] = ok_flag and 1 or 0
     tx_arm_resp[2] = math.floor(vehicle:get_mode() or 0)
     return send_can(C.TX_INIT_THRUSTERS, tx_arm_resp)
 end
 
--- Transmit 3-byte health/telemetry frame on TX_HEALTH (41): [marker, armed (0/1), mode]
 local function send_health_status(marker)
     tx_health_status[1] = marker
     tx_health_status[2] = arming:is_armed() and 1 or 0
@@ -418,7 +311,9 @@ local function send_health_status(marker)
     return send_can(C.TX_HEALTH, tx_health_status)
 end
 
--- Zero-allocation protected wrappers for ArduSub API calls
+-- ==============================================================================
+-- ArduSub Control & Safety Helpers
+-- ==============================================================================
 local function safe_set_mode(mode)
     return pcall(vehicle.set_mode, vehicle, mode)
 end
@@ -432,18 +327,16 @@ local function safe_arm()
     return ok and armed == true
 end
 
--- Reset armed-session heartbeat & watchdog timers
 local function reset_armed_timers(now)
-    last_ctrl_ms = now
+    last_ctrl_ms         = now
     last_heartbeat_tx_ms = now
-    missed_heartbeats = 0
-    heartbeat_awaiting = false
-    auto_surface_active = false
-    watchdog_tripped = false
-    watchdog_warned = false
+    missed_heartbeats    = 0
+    heartbeat_awaiting   = false
+    auto_surface_active  = false
+    watchdog_tripped     = false
+    watchdog_warned      = false
 end
 
--- Override RC channel PWM (0 to release override)
 local function set_override(channel, pwm)
     local ch = get_rc_channel(channel)
     if ch then
@@ -451,11 +344,29 @@ local function set_override(channel, pwm)
     end
 end
 
--- Neutralize all control channels to 1500 (stopped/center)
 local function neutralize_controls()
-    for i = 1, #control_channels do
+    for i = 1, C.CONTROL_DLC do
         set_override(control_channels[i], 1500)
     end
+end
+
+local function clear_control_overrides()
+    for i = 1, C.CONTROL_DLC do
+        set_override(control_channels[i], 0)
+    end
+end
+
+-- Unified disarm + override cleanup (returns true if vehicle is confirmed disarmed)
+local function disarm_and_cleanup()
+    neutralize_controls()
+    safe_disarm()
+    if not arming:is_armed() then
+        clear_control_overrides()
+        was_armed = false
+        return true
+    end
+    neutralize_controls()
+    return false
 end
 
 -- Apply gentle upward heave (~1550 us physical ESC PWM) in STABILIZE mode while keeping
@@ -469,18 +380,14 @@ local function apply_surface_controls()
         local compensated = math.floor(1500 + (delta * 100.0 / max_speed_percent) + 0.5)
         heave_pwm = math.min(1900, math.max(C.SURFACE_THROTTLE_PWM, compensated))
     end
-    for i = 1, #control_channels do
-        if i == 3 then
-            set_override(control_channels[i], heave_pwm)
-        else
-            set_override(control_channels[i], 1500)
-        end
+    for i = 1, C.CONTROL_DLC do
+        set_override(control_channels[i], (i == 3) and heave_pwm or 1500)
     end
 end
 
 -- Record valid communication from topside PC and cancel auto-surface if active
-local function on_topside_activity()
-    last_rx_ms = now_ms()
+local function on_topside_activity(now)
+    last_rx_ms = now
     heartbeat_awaiting = false
     missed_heartbeats = 0
     if auto_surface_active then
@@ -490,81 +397,53 @@ local function on_topside_activity()
     end
 end
 
--- Release all RC overrides back to autopilot control
-local function clear_control_overrides()
-    for i = 1, #control_channels do
-        set_override(control_channels[i], 0)
-    end
-end
-
--- Convert 0..255 byte value to 1100..1900 RC PWM (126..129 -> 1500 neutral), scaled by axis gain.
--- Global max_speed_percent is enforced across all flight modes by ArduSub's MOT_PWM_MIN / MOT_PWM_MAX.
-local function byte_to_rc_pwm(value, axis_gain_pct)
+-- Convert 0..255 byte value to 1100..1900 PWM (126..129 -> 1500 neutral), scaled by scale_pct (0..100).
+local function byte_to_pwm(value, scale_pct)
     if max_speed_percent == 0 or not value or (value >= 126 and value <= 129) then
         return 1500
     end
     local clamped = math.max(0, math.min(255, value))
     local norm = (clamped / 127.5) - 1.0
-    local scale = (axis_gain_pct or 100) / 100.0
+    local scale = (scale_pct or 100) / 100.0
     return math.floor(1500 + (norm * 400 * scale) + 0.5)
 end
 
--- Convert 0..255 byte value to 1100..1900 motor PWM for direct output with deadzone,
--- scaled by max_speed_percent so bench tests respect the global speed limit.
-local function byte_to_motor_pwm(value)
-    if max_speed_percent == 0 or not value or (value >= 126 and value <= 129) then
-        return 1500
-    end
-    local clamped = math.max(0, math.min(255, value))
-    local raw_pwm = 1100 + (clamped * 800 / 255)
-    local scaled = 1500 + ((raw_pwm - 1500) * (max_speed_percent / 100.0))
-    return math.floor(scaled + 0.5)
-end
-
--- Process incoming pilot controller inputs
-local function handle_controller_values(data)
+local function handle_controller_values(data, now)
     init_rc_channels()
     for i = 1, C.CONTROL_DLC do
-        set_override(control_channels[i], byte_to_rc_pwm(data[i], axis_gains[i]))
+        set_override(control_channels[i], byte_to_pwm(data[i], axis_gains[i]))
     end
-    last_ctrl_ms = now_ms()
+    last_ctrl_ms = now
     watchdog_tripped = false
     watchdog_warned = false
 end
 
--- Force all 6 direct motor channels back to 1500 neutral immediately
+-- ==============================================================================
+-- Direct Bench Motor Test (CAN ID 170 -> 171)
+-- ==============================================================================
 local function neutralize_motor_outputs()
     for channel = 0, 5 do
         pcall(SRV_Channels.set_output_pwm_chan_timeout, SRV_Channels, motor_channels[channel + 1], 1500, 50)
     end
 end
 
--- Cancel an active bench motor test (used on emergency disarm or external disarm)
 local function cancel_motor_test()
     if not motor_test_active then return end
     motor_test_active = false
     neutralize_motor_outputs()
 end
 
--- Direct motor test completion
-local function end_motor_test()
+local function end_motor_test(now)
     motor_test_active = false
-    last_ctrl_ms = now_ms()
+    last_ctrl_ms = now
     neutralize_motor_outputs()
 
-    -- Safety restoration: Always restore the prior flight mode, and disarm if
-    -- the vehicle was disarmed before the test.
     last_requested_mode = -1
     if not was_armed_before_test then
-        safe_disarm()
-        if not arming:is_armed() then
-            clear_control_overrides()
-            was_armed = false
-        else
-            neutralize_controls()
-        end
+        disarm_and_cleanup()
         safe_set_mode(saved_mode_before_test)
     else
+        last_heartbeat_tx_ms = now
         safe_set_mode(saved_mode_before_test)
         neutralize_controls()
     end
@@ -573,28 +452,21 @@ local function end_motor_test()
     gcs:send_text(6, "CAN bridge: motor test complete")
 end
 
--- Apply direct motor test outputs (file-scoped to avoid closure allocation in pcall)
 -- Applies MOT_1..6_DIRECTION so bench tests match flight spin direction
 local function apply_motor_test_outputs(data, duration_ms)
     for channel = 0, 5 do
-        local pwm = byte_to_motor_pwm(data[channel + 1])
+        local pwm = byte_to_pwm(data[channel + 1], max_speed_percent)
         if pwm ~= 1500 and param and param.get then
             local dir = param:get("MOT_" .. tostring(channel + 1) .. "_DIRECTION")
             if dir and dir < 0 then
                 pwm = 3000 - pwm
             end
         end
-        SRV_Channels:set_output_pwm_chan_timeout(
-            motor_channels[channel + 1],
-            pwm,
-            duration_ms + 50
-        )
+        SRV_Channels:set_output_pwm_chan_timeout(motor_channels[channel + 1], pwm, duration_ms + 50)
     end
 end
 
--- Handle direct motor test command from GUI
-local function handle_motor_test(data)
-    on_topside_activity()
+local function handle_motor_test(data, now)
     if motor_test_active then
         gcs:send_text(4, "CAN bridge: motor test already active")
         send_u8(C.TX_TEST_MOTOR, 0)
@@ -608,34 +480,26 @@ local function handle_motor_test(data)
         return
     end
 
-    refresh_motor_channels_from_params()
+    refresh_motor_channels()
     was_armed_before_test = arming:is_armed()
     saved_mode_before_test = vehicle:get_mode() or 0
 
-    -- Neutralize any active RC overrides before entering MANUAL mode (19) so
-    -- stale stick inputs cannot drive thrusters during the bench test
     neutralize_controls()
-
-    -- Always switch to MANUAL mode (19) during bench motor tests so IMU attitude controller
-    -- does not fight the test or drive other thrusters
-    safe_set_mode(19)
+    safe_set_mode(19) -- MANUAL so IMU attitude controller does not fight the bench test
     if vehicle:get_mode() ~= 19 then
-        if not was_armed_before_test then
-            clear_control_overrides()
-        end
+        if not was_armed_before_test then clear_control_overrides() end
         safe_set_mode(saved_mode_before_test)
         gcs:send_text(3, "CAN bridge: motor test failed to enter MANUAL mode")
         send_u8(C.TX_TEST_MOTOR, 0)
         return
     end
+
     if not was_armed_before_test then
         safe_arm()
     end
 
     if not arming:is_armed() then
-        if not was_armed_before_test then
-            clear_control_overrides()
-        end
+        if not was_armed_before_test then clear_control_overrides() end
         safe_set_mode(saved_mode_before_test)
         gcs:send_text(3, "CAN bridge: motor test arm failed")
         send_u8(C.TX_TEST_MOTOR, 0)
@@ -645,15 +509,12 @@ local function handle_motor_test(data)
     local ok = pcall(apply_motor_test_outputs, data, duration_ms)
     if ok then
         motor_test_active = true
-        motor_test_start_ms = now_ms()
+        motor_test_start_ms = now
         motor_test_dur_ms = duration_ms
     else
         neutralize_motor_outputs()
         if not was_armed_before_test then
-            safe_disarm()
-            if not arming:is_armed() then
-                clear_control_overrides()
-            end
+            disarm_and_cleanup()
         end
         safe_set_mode(saved_mode_before_test)
         gcs:send_text(3, "CAN bridge: motor test output failed")
@@ -666,17 +527,11 @@ end
 -- ==============================================================================
 -- Chunked TX (GUI -> Pixhawk, ID 120):
 --   Header byte 1: (seq << 4) | ftype, where seq in 0..15, ftype in 0..3
---   ftype 0: Name chunk 0 (chars  1..7,  up to 7 ASCII bytes)
---   ftype 1: Name chunk 1 (chars  8..14, up to 7 ASCII bytes)
---   ftype 2: Name chunk 2 (chars 15..16, up to 2 ASCII bytes)
+--   ftype 0..2: Name chunks (7 ASCII bytes each, up to 16 chars)
 --   ftype 3: Execute
 --     GET (2 B): [hdr, name_len]
 --     SET (7 B): [hdr, name_len, save_flag (0=RAM, 1=Flash), float32_le (4 B)]
---
--- Reply (Pixhawk -> GUI, ID 121, always 6 B):
---   [seq, status, float32_le (4 B)]
---   status: 1=OK, 0=NOT_FOUND, 2=INVALID_VALUE, 3=WRITE_FAILED,
---           4=DISARM_REQUIRED, 5=INCOMPLETE
+-- Reply (Pixhawk -> GUI, ID 121, 6 B): [seq, status, float32_le (4 B)]
 function param_io.send_reply(seq, status, val)
     param_io.tx_resp[1] = seq
     local ok_p, b = pcall(string.pack, "<f", val or 0.0)
@@ -696,7 +551,7 @@ function param_io.refresh_caches(name)
     elseif name:match("^SCR_USER[1-6]$") then
         init_axis_gains()
     elseif name:match("^SERVO[1-6]_FUNCTION$") then
-        refresh_motor_channels_from_params()
+        refresh_motor_channels()
     elseif name:match("^RCMAP_") then
         rc_channels_initialized = false
         init_rc_channels()
@@ -704,7 +559,6 @@ function param_io.refresh_caches(name)
 end
 
 function param_io.handle(data, dlc)
-    on_topside_activity()
     if dlc < 1 then
         param_io.send_reply(0, C.PARAM_INVALID_VALUE, 0.0)
         return
@@ -715,32 +569,15 @@ function param_io.handle(data, dlc)
     local ftype = hdr % 16
 
     -- Name chunks (ftype 0, 1, 2)
-    if ftype == 0 then
-        local count = math.min(7, dlc - 1)
-        param_io.seq = seq
-        param_io.name_len = count
-        for i = 1, count do
-            param_io.name_buf[i] = data[i + 1]
-        end
-        return
-    elseif ftype == 1 then
-        if param_io.seq == seq and param_io.name_len == 7 then
-            local count = math.min(7, dlc - 1)
+    if ftype <= 2 then
+        local offset = ftype * 7
+        if ftype == 0 or (param_io.seq == seq and param_io.name_len == offset) then
+            local count = math.min(7, C.PARAM_MAX_NAME_LEN - offset, dlc - 1)
+            param_io.seq = seq
             for i = 1, count do
-                param_io.name_buf[7 + i] = data[i + 1]
+                param_io.name_buf[offset + i] = data[i + 1]
             end
-            param_io.name_len = 7 + count
-        else
-            param_io.seq = -1
-        end
-        return
-    elseif ftype == 2 then
-        if param_io.seq == seq and param_io.name_len == 14 then
-            local count = math.min(C.PARAM_MAX_NAME_LEN - 14, dlc - 1)
-            for i = 1, count do
-                param_io.name_buf[14 + i] = data[i + 1]
-            end
-            param_io.name_len = 14 + count
+            param_io.name_len = offset + count
         else
             param_io.seq = -1
         end
@@ -824,20 +661,14 @@ function param_io.handle(data, dlc)
 
     param_io.refresh_caches(name)
     local updated = param:get(name)
-    if updated == nil then
-        updated = val
-    end
-    param_io.send_reply(seq, C.PARAM_OK, updated)
+    param_io.send_reply(seq, C.PARAM_OK, updated ~= nil and updated or val)
 end
 
 -- ==============================================================================
 -- AHRS IMU Telemetry Streaming (Attitude, Gyro, Accel)
 -- ==============================================================================
--- Pack signed 16-bit little-endian integer into static buffer (zero heap alloc)
 function imu.write_i16_le(buf, idx, val)
-    if type(val) ~= "number" or val ~= val then
-        val = 0
-    end
+    if type(val) ~= "number" or val ~= val then val = 0 end
     local v = math.floor(val + (val >= 0 and 0.5 or -0.5))
     if v > 32767 then v = 32767 elseif v < -32768 then v = -32768 end
     if v < 0 then v = v + 65536 end
@@ -848,8 +679,8 @@ end
 function imu.read_angle_deg(rad_fn, legacy_fn)
     local fn = rad_fn or legacy_fn
     if not fn then return 0 end
-    local ok, v = pcall(fn, ahrs)
-    if not ok or type(v) ~= "number" or v ~= v then return 0 end
+    local v = fn(ahrs)
+    if type(v) ~= "number" or v ~= v then return 0 end
     return v * C.RAD_TO_DEG
 end
 
@@ -862,24 +693,20 @@ function imu.send_telemetry()
         local roll_deg  = imu.read_angle_deg(ahrs.get_roll_rad, ahrs.get_roll)
         local pitch_deg = imu.read_angle_deg(ahrs.get_pitch_rad, ahrs.get_pitch)
         local yaw_deg   = imu.read_angle_deg(ahrs.get_yaw_rad, ahrs.get_yaw)
-        -- Wrap yaw into [-180, 180] so deg*100 never clamps int16 even if AHRS reports [0, 360)
         while yaw_deg > 180.0 do yaw_deg = yaw_deg - 360.0 end
         while yaw_deg < -180.0 do yaw_deg = yaw_deg + 360.0 end
-        local ok_h, healthy = false, false
-        if ahrs.healthy then
-            ok_h, healthy = pcall(ahrs.healthy, ahrs)
-        end
+        local healthy = ahrs.healthy and ahrs:healthy() or false
         imu.write_i16_le(imu.buf_att, 1, roll_deg * 100.0)
         imu.write_i16_le(imu.buf_att, 3, pitch_deg * 100.0)
         imu.write_i16_le(imu.buf_att, 5, yaw_deg * 100.0)
-        imu.buf_att[7] = (ok_h and healthy) and 1 or 0
+        imu.buf_att[7] = healthy and 1 or 0
         send_can(C.TX_IMU_ATT, imu.buf_att)
     end
 
     -- Gyroscope (ID 183): [gx_i16, gy_i16, gz_i16] (deg/s * 100)
     if (math.floor(mask / 2) % 2) == 1 and ahrs.get_gyro then
-        local ok_g, g = pcall(ahrs.get_gyro, ahrs)
-        if ok_g and g then
+        local g = ahrs:get_gyro()
+        if g then
             imu.write_i16_le(imu.buf_gyro, 1, g:x() * C.RAD_TO_DEG * 100.0)
             imu.write_i16_le(imu.buf_gyro, 3, g:y() * C.RAD_TO_DEG * 100.0)
             imu.write_i16_le(imu.buf_gyro, 5, g:z() * C.RAD_TO_DEG * 100.0)
@@ -889,8 +716,8 @@ function imu.send_telemetry()
 
     -- Accelerometer (ID 184): [ax_i16, ay_i16, az_i16] (m/s^2 * 100)
     if (math.floor(mask / 4) % 2) == 1 and ahrs.get_accel then
-        local ok_a, a = pcall(ahrs.get_accel, ahrs)
-        if ok_a and a then
+        local a = ahrs:get_accel()
+        if a then
             imu.write_i16_le(imu.buf_accel, 1, a:x() * 100.0)
             imu.write_i16_le(imu.buf_accel, 3, a:y() * 100.0)
             imu.write_i16_le(imu.buf_accel, 5, a:z() * 100.0)
@@ -900,9 +727,7 @@ function imu.send_telemetry()
 end
 
 -- Get/Set AHRS IMU telemetry stream config (ID 180 -> 181)
--- Empty (0 B) = Get; [rate_hz (0..25), mask (0..7)] = Set
-function imu.handle_config(data, dlc)
-    on_topside_activity()
+function imu.handle_config(data, dlc, now)
     if dlc >= 1 then
         local rate = math.max(0, math.min(C.IMU_MAX_RATE_HZ, math.floor(data[1] or 0)))
         imu.rate_hz = rate
@@ -910,9 +735,7 @@ function imu.handle_config(data, dlc)
         if dlc >= 2 then
             imu.mask = math.floor(data[2] or C.IMU_MASK_ALL) % 8
         end
-        -- Trigger immediate first sample on next periodic check when enabled
         if imu.interval_ms > 0 then
-            local now = now_ms()
             imu.last_tx_ms = (now >= imu.interval_ms) and (now - imu.interval_ms) or 0
         end
     end
@@ -924,7 +747,7 @@ end
 -- ==============================================================================
 -- Frame Dispatcher
 -- ==============================================================================
-local function handle_frame(frame, dev)
+local function handle_frame(frame, dev, now)
     -- Filter out extended 29-bit frames (DroneCAN traffic), error frames, and RTRs
     if frame:isExtended() or frame:isErrorFrame() or frame:isRemoteTransmissionRequest() then
         return
@@ -935,7 +758,8 @@ local function handle_frame(frame, dev)
         return
     end
 
-    active_can_dev = dev -- remember which port is actively communicating with the GUI
+    active_can_dev = dev
+    on_topside_activity(now)
 
     local dlc = frame:dlc()
     if dlc > 8 then dlc = 8 end
@@ -945,21 +769,12 @@ local function handle_frame(frame, dev)
 
     -- 1. Health Ping / Heartbeat ACK / Connection Check
     if rx_id == C.RX_HEALTH then
-        on_topside_activity()
-        -- Only reply with TX_HEALTH (41) if this is a GUI-initiated probe (empty or payload ~= 2).
-        -- Payload [2] is the GUI's ACK to a Pixhawk-initiated heartbeat ping and must not echo back.
         if dlc == 0 or rx_data[1] ~= C.HEALTH_ROV_PING then
             send_health_status(C.HEALTH_GUI_PROBE)
         end
 
-    -- 2. Init Connection to Frontend
-    elseif rx_id == C.RX_INIT_CONN then
-        on_topside_activity()
-        send_u8(C.TX_INIT_CONN, 1)
-
-    -- 3. Arm Thrusters / Init Motors
+    -- 2. Arm Thrusters
     elseif rx_id == C.RX_INIT_THRUSTERS then
-        on_topside_activity()
         if motor_test_active then
             gcs:send_text(4, "CAN bridge: cannot arm while motor test active")
             send_arm_resp(false)
@@ -973,7 +788,6 @@ local function handle_frame(frame, dev)
                 safe_set_mode(req_mode)
             end
         else
-            -- Legacy empty-payload arm defaults to STABILIZE (0) if currently MANUAL
             local mode = vehicle:get_mode()
             if not mode or mode == 19 then
                 safe_set_mode(0)
@@ -983,7 +797,7 @@ local function handle_frame(frame, dev)
 
         local armed = arming:is_armed()
         if armed then
-            reset_armed_timers(now_ms())
+            reset_armed_timers(now)
             was_armed = true
             gcs:send_text(6, "CAN bridge: armed in mode " .. tostring(vehicle:get_mode()))
         else
@@ -992,103 +806,61 @@ local function handle_frame(frame, dev)
         end
         send_arm_resp(armed)
 
-    -- 4. Disarm Thrusters
+    -- 3. Disarm Thrusters
     elseif rx_id == C.RX_DEINIT_THRUST then
-        on_topside_activity()
         cancel_motor_test()
-        neutralize_controls()
-        safe_disarm()
-        local disarmed = not arming:is_armed()
-        if disarmed then
-            clear_control_overrides()
-            was_armed = false
-        else
-            neutralize_controls()
-        end
+        local disarmed = disarm_and_cleanup()
         watchdog_tripped = true
         send_u8(C.TX_DEINIT_THRUST, disarmed and 1 or 0)
         gcs:send_text(disarmed and 6 or 3, disarmed and "CAN bridge: disarmed" or "CAN bridge: disarm failed")
 
-    -- 5. Reset Error
-    elseif rx_id == C.RX_RESET_ERR then
-        on_topside_activity()
-        watchdog_tripped = false
-        watchdog_warned = false
-        last_ctrl_ms = now_ms()
-        send_u8(C.TX_RESET_ERR, 1)
-
-    -- 6. Driving / Controller Values (Manual, Stabilize, or Depth Hold)
-    elseif rx_id == C.RX_CTRL_STABILIZE or rx_id == C.RX_CTRL_DEPTH_HOLD or rx_id == C.RX_CTRL_MANUAL then
-        on_topside_activity()
-        if not motor_test_active and dlc >= C.CONTROL_DLC then
-            -- Flight mode selection from GUI:
-            -- RX_CTRL_MANUAL     (90) switches to MANUAL (direct open-loop, mode 19)
-            -- RX_CTRL_STABILIZE  (100) switches to STABILIZE (attitude hold, mode 0)
-            -- RX_CTRL_DEPTH_HOLD (110) switches to ALT_HOLD (depth + attitude hold, mode 2)
-            local target_mode = 0
-            if rx_id == C.RX_CTRL_DEPTH_HOLD then
-                target_mode = 2
-            elseif rx_id == C.RX_CTRL_MANUAL then
-                target_mode = 19
-            end
-
+    -- 4. Driving / Flight Mode Selection (IDs 90=MANUAL, 100=STABILIZE, 110=ALT_HOLD)
+    --    dlc == 0 switches mode only (no stick glitch); dlc >= 6 also applies RC overrides when armed.
+    elseif DRIVE_ID_TO_MODE[rx_id] ~= nil then
+        if not motor_test_active then
+            local target_mode = DRIVE_ID_TO_MODE[rx_id]
             if target_mode ~= vehicle:get_mode() then
-                if target_mode ~= last_requested_mode or elapsed_ms(last_mode_change_ms) >= C.MODE_RETRY_INTERVAL_MS then
+                if target_mode ~= last_requested_mode or elapsed_ms(now, last_mode_change_ms) >= C.MODE_RETRY_INTERVAL_MS then
                     last_requested_mode = target_mode
-                    last_mode_change_ms = now_ms()
+                    last_mode_change_ms = now
                     safe_set_mode(target_mode)
                 end
             else
                 last_requested_mode = target_mode
             end
 
-            if arming:is_armed() then
-                handle_controller_values(rx_data)
+            if dlc >= C.CONTROL_DLC and arming:is_armed() then
+                handle_controller_values(rx_data, now)
             end
         end
 
-    -- 7. Unified Generic ArduSub Parameter Get/Set (ID 120 -> 121)
+    -- 5. Unified Generic ArduSub Parameter Get/Set (ID 120 -> 121)
     elseif rx_id == C.RX_PARAM then
         param_io.handle(rx_data, dlc)
 
-    -- 8. Direct Motor Test (Bench Thruster Test)
+    -- 6. Direct Motor Test (Bench Thruster Test, ID 170 -> 171)
     elseif rx_id == C.RX_TEST_MOTOR then
-        on_topside_activity()
         if dlc == C.MOTOR_TEST_DLC then
-            handle_motor_test(rx_data)
+            handle_motor_test(rx_data, now)
         else
             gcs:send_text(3, "CAN bridge: motor test payload must be 7 bytes")
             send_u8(C.TX_TEST_MOTOR, 0)
         end
 
-    -- 9. Update Cycle Time
-    elseif rx_id == C.RX_UPDATE_CYCLE then
-        on_topside_activity()
-        if dlc >= 1 then
-            local candidate = (dlc >= 2) and rx_data[2] or rx_data[1]
-            if candidate and candidate >= C.MIN_CYCLE_TIME_MS and candidate <= C.MAX_CYCLE_TIME_MS then
-                cycle_time_ms = candidate
-            end
-        end
-        send_u8(C.TX_UPDATE_CYCLE, cycle_time_ms)
-
-    -- 10. Get/Set AHRS IMU Telemetry Stream Config (ID 180 -> 181)
+    -- 7. Get/Set AHRS IMU Telemetry Stream Config (ID 180 -> 181)
     elseif rx_id == C.RX_IMU_CONFIG then
-        imu.handle_config(rx_data, dlc)
+        imu.handle_config(rx_data, dlc, now)
     end
 end
 
--- File-scoped CAN drainage helper (avoids allocating function closures in fast tick loop)
-local function drain_device(dev)
+local function drain_device(dev, now)
     if not dev then return end
     local count = 0
     while count < C.MAX_FRAMES_PER_DEVICE do
         local frame = dev:read_frame()
-        if not frame then
-            break
-        end
+        if not frame then break end
         count = count + 1
-        local ok, err = pcall(handle_frame, frame, dev)
+        local ok, err = pcall(handle_frame, frame, dev, now)
         if not ok then
             gcs:send_text(3, "CAN frame error: " .. tostring(err))
         end
@@ -1106,47 +878,45 @@ local function update_body()
         if ok1 then can_dev1 = d1 end
         if ok2 then can_dev2 = d2 end
         if not can_dev1 and not can_dev2 then
-            return 1000 -- Retry every 1000ms until a CAN driver is ready
+            return 1000
         end
-        init_motor_channels()
-        refresh_motor_channels_from_params()
+        refresh_motor_channels()
         init_rc_channels()
         init_axis_gains()
         init_speed_limit()
         local ports_str = (can_dev1 and "CAN1 " or "") .. (can_dev2 and "CAN2" or "")
-        gcs:send_text(6, "CAN bridge: driver ready on " .. ports_str .. " (buffer " .. tostring(C.CAN_BUFFER_SIZE) .. ")")
+        gcs:send_text(6, "CAN bridge: driver ready on " .. ports_str .. "(buffer " .. tostring(C.CAN_BUFFER_SIZE) .. ")")
     end
+
+    local now = now_ms()
 
     -- Check if active direct motor test has completed
-    if motor_test_active and elapsed_ms(motor_test_start_ms) >= motor_test_dur_ms then
-        end_motor_test()
+    if motor_test_active and elapsed_ms(now, motor_test_start_ms) >= motor_test_dur_ms then
+        end_motor_test(now)
     end
 
-    -- Process pending incoming CAN frames from both drivers up to device limit
-    drain_device(can_dev1)
-    drain_device(can_dev2)
+    -- Drain incoming CAN frames from both drivers
+    drain_device(can_dev1, now)
+    drain_device(can_dev2, now)
 
-    -- Periodic AHRS IMU Telemetry Stream (Attitude, Gyro, Accel)
-    -- Only active when enabled by topside via RX_IMU_CONFIG (180), paused during bench motor tests,
-    -- auto-surface failsafe, or if topside has been silent beyond IMU_IDLE_TIMEOUT_MS
+    -- Periodic AHRS IMU Telemetry Stream (paused during motor tests, auto-surface, or topside idle)
     if imu.interval_ms > 0 and imu.mask > 0 and active_can_dev and not motor_test_active and not auto_surface_active then
-        if elapsed_ms(last_rx_ms) < C.IMU_IDLE_TIMEOUT_MS and elapsed_ms(imu.last_tx_ms) >= imu.interval_ms then
-            imu.last_tx_ms = now_ms()
-            imu.send_telemetry()
+        if elapsed_ms(now, last_rx_ms) < C.IMU_IDLE_TIMEOUT_MS and elapsed_ms(now, imu.last_tx_ms) >= imu.interval_ms then
+            imu.last_tx_ms = now
+            pcall(imu.send_telemetry)
         end
     end
 
     -- Safety Watchdog, Periodic Topside Heartbeat & Auto-Surface Failsafe
-    -- (Suppressed during direct motor tests to prevent override conflicts)
     local is_armed = arming:is_armed()
     if is_armed then
         if not was_armed then
             was_armed = true
-            reset_armed_timers(now_ms())
+            reset_armed_timers(now)
         end
         if not motor_test_active then
-            -- 1. Pilot Input Watchdog (500ms): Neutralize controls on stick stream stop
-            if not watchdog_tripped and elapsed_ms(last_ctrl_ms) > C.WATCHDOG_TIMEOUT_MS then
+            -- 1. Pilot Input Watchdog (500 ms)
+            if not watchdog_tripped and elapsed_ms(now, last_ctrl_ms) > C.WATCHDOG_TIMEOUT_MS then
                 watchdog_tripped = true
                 if not watchdog_warned then
                     watchdog_warned = true
@@ -1154,43 +924,36 @@ local function update_body()
                 end
             end
 
-            -- 2. Periodic Topside Heartbeat Ping (every 2000ms) & Missed-Ping Counter
-            if elapsed_ms(last_heartbeat_tx_ms) >= C.HEARTBEAT_INTERVAL_MS then
+            -- 2. Periodic Topside Heartbeat Ping (2000 ms) & Missed-Ping Counter
+            if elapsed_ms(now, last_heartbeat_tx_ms) >= C.HEARTBEAT_INTERVAL_MS then
                 if heartbeat_awaiting then
                     missed_heartbeats = missed_heartbeats + 1
                     if missed_heartbeats >= C.MAX_MISSED_HEARTBEATS and not auto_surface_active then
                         auto_surface_active = true
-                        auto_surface_start_ms = now_ms()
+                        auto_surface_start_ms = now
                         last_requested_mode = -1
-                        last_mode_change_ms = now_ms()
+                        last_mode_change_ms = now
                         safe_set_mode(0) -- STABILIZE to keep level while surfacing
                         gcs:send_text(4, "CAN failsafe: link lost (" .. tostring(missed_heartbeats) .. " missed pings), auto-surfacing")
                     end
                 end
                 send_health_status(C.HEALTH_ROV_PING)
                 heartbeat_awaiting = true
-                last_heartbeat_tx_ms = now_ms()
+                last_heartbeat_tx_ms = now
             end
 
-            -- 3. Apply Failsafe Output (Auto-Surface or Neutral Hold)
+            -- 3. Failsafe Output (Auto-Surface or Neutral Hold)
             if auto_surface_active then
-                if elapsed_ms(auto_surface_start_ms) >= C.MAX_SURFACE_DURATION_MS then
+                if elapsed_ms(now, auto_surface_start_ms) >= C.MAX_SURFACE_DURATION_MS then
                     auto_surface_active = false
                     missed_heartbeats = 0
                     heartbeat_awaiting = false
-                    neutralize_controls()
-                    safe_disarm()
-                    if not arming:is_armed() then
-                        clear_control_overrides()
-                        was_armed = false
-                    else
-                        neutralize_controls()
-                    end
+                    disarm_and_cleanup()
                     watchdog_tripped = true
                     gcs:send_text(4, "CAN failsafe: auto-surface max duration reached, disarmed")
                 else
-                    if vehicle:get_mode() ~= 0 and elapsed_ms(last_mode_change_ms) >= C.MODE_RETRY_INTERVAL_MS then
-                        last_mode_change_ms = now_ms()
+                    if vehicle:get_mode() ~= 0 and elapsed_ms(now, last_mode_change_ms) >= C.MODE_RETRY_INTERVAL_MS then
+                        last_mode_change_ms = now
                         safe_set_mode(0)
                     end
                     apply_surface_controls()
@@ -1200,7 +963,7 @@ local function update_body()
             end
         end
     else
-        -- If disarmed externally (e.g. from GCS or failsafe), cancel any motor test and clear overrides
+        -- External disarm cleanup (e.g. from GCS or ArduSub failsafe)
         if was_armed or motor_test_active then
             cancel_motor_test()
             clear_control_overrides()
@@ -1213,7 +976,7 @@ local function update_body()
         end
     end
 
-    return cycle_time_ms
+    return C.CYCLE_TIME_MS
 end
 
 -- Protected top-level runner
@@ -1228,5 +991,4 @@ function update()
 end
 
 gcs:send_text(6, string.format("%s v%s loaded", SCRIPT_NAME, SCRIPT_VERSION))
--- Return update() immediately so the script starts without an initial 1000ms dead delay
 return update()

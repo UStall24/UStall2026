@@ -47,6 +47,18 @@ namespace UStallGUI.ViewModel
     {
         private readonly UsbCANWrapper can;
 
+        // Cached last-confirmed Pixhawk parameter values for diff-only Apply writes
+        private readonly bool?[] _syncedReversed = new bool?[6];
+        private readonly int?[] _syncedServoFn = new int?[6]; // index 0..5 = SERVO1..6_FUNCTION
+        private readonly int?[] _syncedGains = new int?[6];
+
+        public void ClearSyncedCache()
+        {
+            Array.Clear(_syncedReversed);
+            Array.Clear(_syncedServoFn);
+            Array.Clear(_syncedGains);
+        }
+
         public string[] OutputPortOptions { get; } = { "OUT1", "OUT2", "OUT3", "OUT4", "OUT5", "OUT6" };
 
         public string[] ForwardReferenceOptions { get; } = { "M6 (0°)", "M2 (120° CCW)", "M4 (120° CW)" };
@@ -335,7 +347,11 @@ namespace UStallGUI.ViewModel
             {
                 var dirRes = await can.GetParamAsync($"MOT_{m + 1}_DIRECTION", 400);
                 if (dirRes.Ok)
-                    Thrusters[m].IsReversed = dirRes.Value < 0f;
+                {
+                    bool rev = dirRes.Value < 0f;
+                    Thrusters[m].IsReversed = rev;
+                    _syncedReversed[m] = rev;
+                }
                 else
                     allOk = false;
             }
@@ -346,6 +362,7 @@ namespace UStallGUI.ViewModel
                 if (fnRes.Ok)
                 {
                     int fn = (int)Math.Round(fnRes.Value);
+                    _syncedServoFn[port - 1] = fn;
                     if (fn >= 33 && fn <= 38)
                         Thrusters[fn - 33].SelectedPortIndex = port - 1;
                 }
@@ -383,6 +400,7 @@ namespace UStallGUI.ViewModel
                     {
                         int raw = (int)Math.Round(gRes.Value);
                         gains[i] = (raw >= 1 && raw <= 101) ? Math.Clamp(raw - 1, 0, 100) : 100;
+                        _syncedGains[i] = gains[i];
                     }
                     else
                     {
@@ -454,9 +472,16 @@ namespace UStallGUI.ViewModel
 
                 for (int m = 0; m < 6; m++)
                 {
+                    if (_syncedReversed[m] == Thrusters[m].IsReversed)
+                        continue;
+
                     float dirVal = Thrusters[m].IsReversed ? -1f : 1f;
                     var res = await can.SetParamAsync($"MOT_{m + 1}_DIRECTION", dirVal, saveToFlash: true, 400);
-                    if (!res.Ok)
+                    if (res.Ok)
+                    {
+                        _syncedReversed[m] = res.Value < 0f;
+                    }
+                    else
                     {
                         motorOk = false;
                         if (res.Status == PixhawkParamStatus.DisarmRequired)
@@ -472,8 +497,16 @@ namespace UStallGUI.ViewModel
                     for (int m = 0; m < 6; m++)
                     {
                         int port = Thrusters[m].SelectedPortIndex + 1;
-                        var res = await can.SetParamAsync($"SERVO{port}_FUNCTION", 32 + m + 1, saveToFlash: true, 400);
-                        if (!res.Ok)
+                        int targetFn = 32 + m + 1;
+                        if (_syncedServoFn[port - 1] == targetFn)
+                            continue;
+
+                        var res = await can.SetParamAsync($"SERVO{port}_FUNCTION", targetFn, saveToFlash: true, 400);
+                        if (res.Ok)
+                        {
+                            _syncedServoFn[port - 1] = (int)Math.Round(res.Value);
+                        }
+                        else
                         {
                             motorOk = false;
                             if (res.Status == PixhawkParamStatus.DisarmRequired)
@@ -503,9 +536,15 @@ namespace UStallGUI.ViewModel
                 bool gainOk = true;
                 for (int i = 0; i < 6; i++)
                 {
+                    int targetGain = Math.Clamp(gainValues[i], 0, 100);
+                    if (_syncedGains[i] == targetGain)
+                        continue;
+
                     // Store gain + 1 (1..101) so 0% is distinguishable from factory default 0
-                    var res = await can.SetParamAsync($"SCR_USER{i + 1}", Math.Clamp(gainValues[i], 0, 100) + 1, saveToFlash: true, 400);
-                    if (!res.Ok)
+                    var res = await can.SetParamAsync($"SCR_USER{i + 1}", targetGain + 1, saveToFlash: true, 400);
+                    if (res.Ok)
+                        _syncedGains[i] = targetGain;
+                    else
                         gainOk = false;
                 }
 
@@ -637,7 +676,9 @@ namespace UStallGUI.ViewModel
                 int.TryParse(name.AsSpan(4, 1), out int motNum) &&
                 motNum >= 1 && motNum <= 6)
             {
-                Thrusters[motNum - 1].IsReversed = value < 0f;
+                bool rev = value < 0f;
+                Thrusters[motNum - 1].IsReversed = rev;
+                _syncedReversed[motNum - 1] = rev;
                 return;
             }
 
@@ -649,6 +690,7 @@ namespace UStallGUI.ViewModel
                 portNum >= 1 && portNum <= 6)
             {
                 int fn = (int)Math.Round(value);
+                _syncedServoFn[portNum - 1] = fn;
                 if (fn >= 33 && fn <= 38)
                     Thrusters[fn - 33].SelectedPortIndex = portNum - 1;
                 return;
@@ -662,6 +704,7 @@ namespace UStallGUI.ViewModel
             {
                 int raw = (int)Math.Round(value);
                 int gain = (raw >= 1 && raw <= 101) ? Math.Clamp(raw - 1, 0, 100) : 100;
+                _syncedGains[axisNum - 1] = gain;
                 switch (axisNum)
                 {
                     case 1: GainForward = gain; break;

@@ -7,15 +7,12 @@ namespace UStallGUI.Helpers
     public enum SendAddressesControlUnit : ushort
     {
         Health = 40,
-        InitConnection = 50,
         ArmThrusters = 60,
         DisarmThrusters = 70,
-        ResetWatchdog = 80,
         ApplyControllerValues_Manual = 90,
         ApplyControllerValues_Stabilize = 100,
         ApplyControllerValues_DepthHold = 110,
         Param = 120,
-        UpdateCycleTime = 160,
         TestMotor = 170,
         ImuConfig = 180
     }
@@ -28,12 +25,9 @@ namespace UStallGUI.Helpers
     public enum RecieveAddressesControlUnit : ushort
     {
         Health = 41,
-        InitConnection = 51,
         ArmThrusters = 61,
         DisarmThrusters = 71,
-        ResetWatchdog = 81,
         Param = 121,
-        UpdateCycleTime = 161,
         TestMotor = 171,
         ImuConfig = 181,
         ImuAttitude = 182,

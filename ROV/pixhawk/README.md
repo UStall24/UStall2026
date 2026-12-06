@@ -22,7 +22,7 @@ This directory contains the translation layer, test bench, and configuration doc
 |   (CAN_P2_DRIVER=2, CAN_D2_PROTOCOL=12, CAN_P2_BITRATE=125k) |
 |   |                                                          |
 |   v                                                          |
-| Lua Script: /APM/scripts/can_bridge.lua (v1.8)               |
+| Lua Script: /APM/scripts/can_bridge.lua (v1.9)               |
 |   - Auto-detects active CAN port (CAN 1 or CAN 2)            |
 |   - Zero-allocation high-frequency CAN parsing (100 Hz)      |
 |   - Auto-detects ArduSub RCMAP parameters dynamically        |
@@ -158,7 +158,7 @@ Place `can_bridge.lua` on the Pixhawk's micro-SD card at:
 
 Reboot the Pixhawk. Monitor the GCS (QGroundControl / Mission Planner) message window for:
 ```
-ROV CAN bridge v1.8 loaded
+ROV CAN bridge v1.9 loaded
 CAN bridge: driver ready on CAN1 (buffer 25)
 ```
 
@@ -170,17 +170,14 @@ All communication uses **11-bit standard CAN frames** at **125 kbps** between th
 
 | Command | TX ID (GUI -> Pixhawk) | RX ID (Pixhawk -> GUI) | TX Payload | RX Payload | Description / ArduSub Action |
 | :--- | :---: | :---: | :--- | :--- | :--- |
-| **Health Ping (GUI Probe)** | `40` | `41` | Empty (`0 B`) or `[1]` | `[1, armed, mode]` | Manual connection probe initiated by GUI; returns live armed state (`0`/`1`) and active ArduSub mode (`0`/`2`/`19`). |
-| **Health Ping (ROV Heartbeat)** | `40` (ACK) | `41` (Ping) | `[2]` | `[2, armed, mode]` | Sent by Pixhawk every `2 s` while armed with live armed/mode telemetry; GUI auto-replies `40` with `[2]`. After 2 missed pings, ROV auto-surfaces (`1550 µs` gentle heave in `STABILIZE`, capped by global speed limit). |
-| **Init Connection** | `50` | `51` | Empty (`0 B`) | `[1]` | Initial topside handshake (leaves vehicle disarmed). |
+| **Health Ping (GUI Probe)** | `40` | `41` | Empty (`0 B`) or `[1]` | `[1, armed, mode]` | Connection handshake & probe initiated by GUI; returns live armed state (`0`/`1`) and active ArduSub mode (`0`/`2`/`19`). |
+| **Health Ping (ROV Heartbeat)** | `40` (ACK) | `41` (Ping) | `[2]` | `[2, armed, mode]` | Sent by Pixhawk every `2 s` while armed with live armed/mode telemetry; GUI auto-replies `40` with `[2]`. After 2 missed pings, ROV auto-surfaces (`1550 µs` gentle heave in `STABILIZE`, speed-limit compensated). |
 | **Arm Thrusters** | `60` | `61` | Empty (`0 B`) or `1 B`: `[mode]` | `[1, mode]` = OK, `[0, mode]` = Fail | Neutralizes RC channels, sets requested mode (`0`/`2`/`19`, or `STABILIZE` if empty & in `MANUAL`), arms via `arming:arm()` (respects `ARMING_SKIPCHK`), and reports the actual active mode. |
 | **Disarm Thrusters** | `70` | `71` | Empty (`0 B`) | `[1]` = OK, `[0]` = Fail | Disarms vehicle and releases all RC overrides (`0 µs`). |
-| **Reset Watchdog** | `80` | `81` | Empty (`0 B`) | `[1]` | Clears pilot timeout watchdog flag and resets timer. |
-| **Drive (Manual)** | `90` | — | `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `MANUAL` (mode `19`) for direct open-loop control and updates RC overrides. |
-| **Drive (Stabilize)** | `100` | — | `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `STABILIZE` (mode `0`) and updates RC overrides (`1100..1900 µs`). |
-| **Drive (Depth Hold)** | `110` | — | `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `ALT_HOLD` (mode `2`) for automatic depth + attitude hold and updates RC overrides. |
+| **Drive (Manual)** | `90` | — | Empty (`0 B`) = Mode only; `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `MANUAL` (mode `19`) for direct open-loop control; updates RC overrides when 6-byte payload is present and armed. |
+| **Drive (Stabilize)** | `100` | — | Empty (`0 B`) = Mode only; `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `STABILIZE` (mode `0`); updates RC overrides (`1100..1900 µs`) when 6-byte payload is present and armed. |
+| **Drive (Depth Hold)** | `110` | — | Empty (`0 B`) = Mode only; `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `ALT_HOLD` (mode `2`) for automatic depth + attitude hold; updates RC overrides when 6-byte payload is present and armed. |
 | **Parameter (Get/Set)** | `120` | `121` | Chunked (2–4 frames): `[(seq<<4)\|chunk, name_bytes]` + Execute `[(seq<<4)\|3, name_len]` (Get) or `[(seq<<4)\|3, name_len, save_flag, float32_le]` (Set) | `6 B`: `[seq, status, float32_le]` | Unified generic Get/Set for **any** ArduSub parameter (up to 16-char ASCII name) via `param:get` / `param:set` / `param:set_and_save`. Used for Speed Limit (`MOT_PWM_MIN/MAX`), Motor Config (`MOT_1..6_DIRECTION`, `SERVO1..6_FUNCTION`, blocked while armed), Axis Gains (`SCR_USER1..6`), PIDs (`ATC_*`, `PSC_D_*`), and arbitrary parameters from the Pixhawk Setup tab. Automatically refreshes bridge caches on write. Status: `1`=OK, `0`=NotFound, `2`=InvalidValue, `3`=WriteFailed, `4`=DisarmRequired, `5`=Incomplete. |
-| **Update Cycle Time** | `160` | `161` | `1 B`: `[ms]` (`5..100`) | `[ms]` | Updates the Lua bridge loop interval in milliseconds (default `10 ms`). |
 | **Bench Motor Test** | `170` | `171` | `7 B`: `[M1..M6, dur_10ms]` | `[1]` = Done, `[0]` = Busy/Err | Temporarily switches to `MANUAL` (`19`), pulses selected motor PWM (respecting `SERVO1..6_FUNCTION` port mapping and `MOT_1..6_DIRECTION`) for `dur_10ms * 10 ms` (max `2000 ms`), then restores neutral (`1500 µs`) and prior arm/mode state. |
 | **IMU Stream Config (Get/Set)** | `180` | `181` | Empty (`0 B`) = Get; `2 B`: `[rate_hz, mask]` (`0..25 Hz`, `mask` bits: `0`=Att, `1`=Gyro, `2`=Accel) | `2 B`: `[rate_hz, mask]` | Configures periodic AHRS IMU telemetry streaming (`0 Hz` disables streaming; paused automatically during bench motor tests). |
 | **IMU Attitude Stream** | — | `182` | *None* | `7 B`: `[roll_i16, pitch_i16, yaw_i16, status_u8]` (LE) | Periodic AHRS Euler angles in `deg * 100` (`0.01°` resolution); `status_u8` bit `0` = `ahrs:healthy()`. |
@@ -235,42 +232,40 @@ lua ROV/pixhawk/test_bench/test_can_bridge.lua
 
 ### Test Bench Files:
 * `test_bench/mock_ardupilot.lua`: Comprehensive mock of all ArduSub Lua runtime globals (`CAN`, `CANFrame`, `rc`, `SRV_Channels`, `arming`, `vehicle`, `ahrs`, `gcs`, `millis`, `param`).
-* `test_bench/run_test_bench.py`: Automated Python runner executing 35 end-to-end unit and stress tests.
-* `test_bench/test_can_bridge.lua`: Standalone pure-Lua test runner (for SITL or local Lua CLI).
+* `test_bench/test_can_bridge.lua`: Single-source-of-truth pure-Lua verification suite (33 end-to-end test cases covering protocol, safety, failsafes, motor tests, unified params, and IMU streaming).
+* `test_bench/run_test_bench.py`: Thin Python `ctypes` launcher that executes `test_can_bridge.lua` directly via `lua55.dll`.
 
-### Verified Test Cases:
-1. **Initial Load & GCS Greeting:** Validates boot sequence and driver discovery.
-2. **Health Ping (ID 40 -> 41):** Topside connection probe and ACK payload `[1]`.
-3. **Init Connection (ID 50 -> 51):** Handshake confirmation.
-4. **Init Thrusters Arming (ID 60 -> 61, Mode 0):** Force-arm and default `STABILIZE` mode entry.
-5. **Pilot Drive Stabilize Mode (ID 100):** Correct RC overrides on channels 1..6, attitude stabilization (`STABILIZE`, mode 0) active.
-6. **Pilot Drive Depth Hold Mode (ID 110):** Mode transition to `ALT_HOLD` (mode 2) for automatic depth + attitude hold.
-7. **Watchdog Timeout Failsafe:** Pilot packet loss > 500ms immediately neutralizes all thrusters to 1500 us.
-8. **Watchdog Error Reset & Resume (ID 80 -> 81):** Resumes control on error reset or new stick stream.
-9. **Deinit Thrusters Disarming (ID 70 -> 71):** Disarms vehicle and releases RC overrides back to autopilot (0 us).
-10. **Direct Motor Bench Test (ID 170 -> 171):** Isolated pulse in `MANUAL` mode (19), automatic neutral restoration and disarm return.
-11. **Loop Cycle Time Adjustment (ID 160 -> 161):** Dynamic cycle tuning (clamped to 5..100 ms).
-12. **Dual CAN Port Redundancy:** Automatic port switching and reply routing between CAN1 and CAN2.
-13. **DroneCAN & RTR Filtering:** Rejection of 29-bit extended frames, RTRs, and error frames.
-14. **Long-Run Streaming Heap Stability:** Verifies zero memory leaks or GC churn during high-frequency streaming.
-15. **Mode Switch Retry on Sensor Delay:** Recovers gracefully if pressure sensor is delayed during startup.
-16. **Isolation of Active Bench Motor Test:** Prevents driving frames from knocking vehicle out of test mode.
-17. **Dynamic RCMAP Auto-Detection:** Dynamically adapts to both ArduSub factory defaults (`RCMAP_PITCH=1`, `RCMAP_ROLL=2`) and custom maps.
-18. **Concurrent Motor Test Overlap Rejection:** Guards active bench test from accidental overlapping test pulses and mode corruption.
-19. **Pilot Drive Manual Mode (ID 90):** Mode transition to `MANUAL` (mode 19) for direct open-loop control without IMU/depth stabilization.
-20. **Auto-Surface on 2 Missed Health Pings & Recovery (ID 41 [2] -> 40 [2]):** Switches to `STABILIZE` and applies `1550 µs` upward throttle after 2 unanswered pings, cancelling immediately on link recovery without echoing.
-21. **Health ACK Idle Keep-Alive & Max-Surface Disarm:** Verifies `ID 40 [2]` auto-replies prevent surfacing while idle, and verifies automatic disarm after `30 s` of surfacing.
-22. **Arm in Requested Mode & Pixhawk Speed Limit (ID 60 [mode], ID 120 -> 121):** Verifies arming directly into `MANUAL`/`STABILIZE`/`ALT_HOLD` and onboard speed-limit scaling (`0–100%`).
-23. **Emergency Disarm Cancels Active Motor Test (ID 70):** Verifies disarming mid-test immediately neutralizes motor outputs and suppresses stale `ID 171` completion frames.
-24. **Motor Test Failure Recovery:** Verifies arm failure or output error cleanly restores prior flight mode and disarms if previously disarmed.
-25. **Empty Cycle Time Frame Guard (ID 160):** Verifies a 0-byte `ID 160` frame does not read stale data from the reusable RX buffer.
-26. **External Arm Timer Reset:** Verifies arming from GCS cleanly initializes watchdog and heartbeat timers without immediate false triggers.
-27. **External Disarm Cancels Active Motor Test:** Verifies an external GCS disarm mid-test neutralizes motor outputs and cancels pending completion.
-28. **Motor Config Directions & ESC Port Mapping (Unified Param `120 -> 121`):** Verifies live Get/Set of `MOT_1..6_DIRECTION` and `SERVO1..6_FUNCTION`, remapped motor test routing, and armed write rejection (`DISARM_REQUIRED`).
-29. **Per-Axis Gains Get/Set & Combined Scaling (Unified Param `120 -> 121`):** Verifies per-axis RC gain scaling (`0–100%`) via `SCR_USER1..6` and cache refresh with global speed limit.
-30. **Active CAN Port Isolation:** Verifies non-bridge traffic on the backup CAN port (e.g., DroneCAN extended frames or gripper `0x301` frames) does not hijack reply/heartbeat routing.
-31. **Rapid Flight Mode Switching:** Verifies switching between `MANUAL`, `STABILIZE`, and `ALT_HOLD` takes effect immediately without being throttled by the 1 s retry timer.
-32. **Arm Guard During Bench Motor Test:** Verifies `ID 60` (Arm) is cleanly rejected while a direct bench motor test is active so test isolation and post-test disarm restoration remain intact.
-33. **Unified Generic Parameter Protocol & Validation (`ID 120 -> 121`):** Verifies chunked IEEE 754 float32 Get/Set round-trips for arbitrary 1–16 char ArduSub parameters (including RAM-only vs Flash save, live PID tuning while armed, and rejection of unknown names, `NaN`, or incomplete chunk transfers).
-34. **AHRS IMU Telemetry Streaming (ID 180 -> 181..184):** Verifies default-off config Get/Set, rate clamping (`0..25 Hz`), channel mask filtering, `int16` little-endian encoding of signed AHRS Attitude/Gyro/Accel values + health bit, rate throttling, and clean disable.
-35. **Safety & Edge-Case Guards:** Verifies actual active mode reporting on `ID 61`, expanded armed parameter write guards (`SERVO*_REVERSED`, `RCMAP_*`, `FRAME_CONFIG`, `AHRS_ORIENTATION`, `CUST_ROT*`), `arming:arm()` check enforcement, speed-limit cache reset on `MOT_PWM_MAX=0`, `[-180°, 180°]` yaw wrapping, and 15 s IMU idle auto-pause.
+### Verified Test Cases (33):
+1. **Health Ping (ID 40 -> 41):** Connection probe and live `[1, armed, mode]` telemetry.
+2. **Mode Switch with 0-Byte Drive Frame & Legacy ID Rejection:** Verifies 0-byte `ID 90/100/110` switches flight mode without overwriting RC overrides, and legacy IDs (`50`/`80`/`160`) are ignored.
+3. **Arm Thrusters (ID 60 -> 61):** Arming into default `STABILIZE` mode and actual mode reporting.
+4. **Pilot Drive Stabilize Mode (ID 100):** Correct RC overrides on channels 1..6 in `STABILIZE` (mode 0).
+5. **Pilot Drive Depth Hold Mode (ID 110):** Mode transition to `ALT_HOLD` (mode 2) for depth + attitude hold.
+6. **Pilot Drive Manual Mode (ID 90):** Mode transition to `MANUAL` (mode 19) for direct open-loop control.
+7. **Watchdog Timeout Failsafe:** Pilot packet loss > 500 ms immediately neutralizes all thrusters to `1500 µs`.
+8. **Auto-Surface on 2 Missed Health Pings & Recovery (ID 41/40 [2]):** Switches to `STABILIZE` and applies `1550 µs` upward throttle after 2 unanswered pings, cancelling immediately on link recovery without echoing.
+9. **Disarm Thrusters (ID 70 -> 71):** Disarms vehicle and releases RC overrides back to autopilot (`0 µs`).
+10. **Direct Motor Bench Test (ID 170 -> 171):** Isolated pulse in `MANUAL` mode (19), automatic neutral restoration, prior mode restore, and disarm return.
+11. **Dual CAN Port Redundancy:** Automatic port switching and reply routing between CAN1 and CAN2.
+12. **DroneCAN & RTR Filtering:** Rejection of 29-bit extended frames, RTRs, and error frames.
+13. **Arm in Requested Mode & Global Speed Limit (ID 60 [mode], Unified Param 120 -> 121):** Verifies arming directly into `MANUAL`/`STABILIZE`/`ALT_HOLD`, `MOT_PWM_MIN/MAX` speed scaling, and `0%` neutral guard.
+14. **Emergency Disarm Cancels Active Motor Test (ID 70):** Verifies disarming mid-test immediately neutralizes motor outputs and suppresses stale `ID 171` completion frames.
+15. **Remapped ESC Port Motor Test Routing:** Verifies `SERVO2_FUNCTION = 33` routes M1 bench tests to `OUT2`.
+16. **Motor Config Directions & ESC Port Mapping (Unified Param 120 -> 121):** Verifies live Get/Set of `MOT_1..6_DIRECTION` and `SERVO1..6_FUNCTION` plus armed write rejection (`DISARM_REQUIRED`).
+17. **Per-Axis Gains Scaling & Persistence (Unified Param 120 -> 121):** Verifies per-axis RC gain scaling (`0–100%`) via `SCR_USER1..6`.
+18. **Active CAN Port Isolation:** Verifies non-bridge traffic on CAN2 (DroneCAN extended frames or gripper `0x301`) does not hijack reply/heartbeat routing.
+19. **Rapid Flight Mode Switching & Arm Guard During Motor Test:** Verifies immediate switching between `MANUAL`/`STABILIZE`/`ALT_HOLD` and rejection of `ID 60` while a bench motor test is active.
+20. **Unified Generic Parameter Protocol & Validation (ID 120 -> 121):** Verifies chunked IEEE 754 float32 Get/Set round-trips for arbitrary 1–16 char ArduSub parameters (RAM vs Flash save, unknown param rejection).
+21. **AHRS IMU Telemetry Streaming (ID 180 -> 181..184):** Verifies config Get/Set, `int16` little-endian Attitude/Gyro/Accel encoding + health bit, and clean disable.
+22. **Safety Guards, Actual Arm Mode, Yaw Wrap & IMU Idle Pause:** Verifies actual mode reporting on `ID 61`, expanded armed param write guards, `[-180°, 180°]` yaw wrapping, 15 s IMU idle pause, motor test MANUAL-mode failure guard, and speed-limit-compensated auto-surface heave.
+23. **Initial Load & GCS Greeting:** Validates boot sequence and CAN driver ready message.
+24. **Watchdog Recovery on New Drive Frame:** Resumes control immediately when a new drive frame arrives after a 500 ms watchdog timeout.
+25. **Long-Run Streaming Heap Stability:** Verifies negligible heap growth across 500 high-frequency streaming ticks.
+26. **Mode Switch Retry on Sensor Delay:** Recovers gracefully via 1 s retry if a flight mode is initially rejected.
+27. **Isolation of Active Bench Motor Test:** Prevents incoming drive frames from overriding channels or knocking the vehicle out of test mode.
+28. **Dynamic RCMAP Auto-Detection:** Dynamically adapts to custom `RCMAP_*` channel assignments.
+29. **Concurrent Motor Test Overlap Rejection:** Guards active bench test from overlapping `ID 170` commands.
+30. **Heartbeat ACK Idle Keep-Alive & 30 s Max Auto-Surface Disarm:** Verifies `ID 40 [2]` replies prevent surfacing while idle, and verifies automatic disarm after `30 s` of surfacing.
+31. **Motor Test Failure Recovery:** Verifies arm failure or `SRV_Channels` output error cleanly restores prior flight mode and disarms.
+32. **External GCS Arm Timer Reset:** Verifies arming externally from GCS cleanly initializes watchdog and heartbeat timers.
+33. **External GCS Disarm Cancels Active Motor Test:** Verifies external disarm mid-test neutralizes motor outputs and suppresses stale `ID 171`.

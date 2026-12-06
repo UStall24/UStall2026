@@ -51,14 +51,16 @@ namespace UStallGUI.Helpers
         private readonly object _cbLock = new();
         private readonly SemaphoreSlim _paramLock = new(1, 1);
         private byte _paramSeq = 0;
-        private readonly List<byte> _rxBuffer = new();
+        private readonly byte[] _rxBuf = new byte[MaxRxBufferBytes];
+        private int _rxHead = 0;
+        private int _rxTail = 0;
         private readonly Dictionary<ushort, Action<ushort, byte[]>> _callbacks = new();
 
         private SerialPort sp;
         private string comPort;
 
         public string ComPort => comPort;
-        public bool DebugMode { get; set; } = true;
+        public bool DebugMode { get; set; } = false;
         public bool IsOpen => sp != null && sp.IsOpen;
 
         /// <summary>
@@ -118,26 +120,30 @@ namespace UStallGUI.Helpers
             ImuAttitudeReceived?.Invoke(new ImuAttitudeSample(rollDeg, pitchDeg, yawDeg, healthy));
         }
 
-        private void OnImuGyroFrameReceived(ushort rxId, byte[] data)
+        private static bool TryReadImuVector(byte[] data, out ImuVectorSample sample)
         {
             if (data == null || data.Length < 6)
-                return;
+            {
+                sample = default;
+                return false;
+            }
+            sample = new ImuVectorSample(
+                BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(0, 2)) / 100.0,
+                BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(2, 2)) / 100.0,
+                BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(4, 2)) / 100.0);
+            return true;
+        }
 
-            double gx = BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(0, 2)) / 100.0;
-            double gy = BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(2, 2)) / 100.0;
-            double gz = BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(4, 2)) / 100.0;
-            ImuGyroReceived?.Invoke(new ImuVectorSample(gx, gy, gz));
+        private void OnImuGyroFrameReceived(ushort rxId, byte[] data)
+        {
+            if (TryReadImuVector(data, out var sample))
+                ImuGyroReceived?.Invoke(sample);
         }
 
         private void OnImuAccelFrameReceived(ushort rxId, byte[] data)
         {
-            if (data == null || data.Length < 6)
-                return;
-
-            double ax = BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(0, 2)) / 100.0;
-            double ay = BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(2, 2)) / 100.0;
-            double az = BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(4, 2)) / 100.0;
-            ImuAccelReceived?.Invoke(new ImuVectorSample(ax, ay, az));
+            if (TryReadImuVector(data, out var sample))
+                ImuAccelReceived?.Invoke(sample);
         }
 
         public bool FindCanAdapter()
@@ -174,7 +180,8 @@ namespace UStallGUI.Helpers
 
                 lock (_rxLock)
                 {
-                    _rxBuffer.Clear();
+                    _rxHead = 0;
+                    _rxTail = 0;
                 }
 
                 sp.DataReceived += SerialPortDataRecievedEventHandler;
@@ -230,8 +237,11 @@ namespace UStallGUI.Helpers
                 if (!SendFrame(sendId, payload))
                     return Array.Empty<byte>();
 
-                var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
-                return completed == tcs.Task ? await tcs.Task : Array.Empty<byte>();
+                return await tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs));
+            }
+            catch (TimeoutException)
+            {
+                return Array.Empty<byte>();
             }
             finally
             {
@@ -394,9 +404,7 @@ namespace UStallGUI.Helpers
                 List<(ushort rxId, byte[] data)>? frames = null;
                 lock (_rxLock)
                 {
-                    for (int i = 0; i < read; i++)
-                        _rxBuffer.Add(tmp[i]);
-
+                    AppendRxBytes(tmp, read);
                     ProcessRxBuffer(ref frames);
                 }
 
@@ -404,7 +412,8 @@ namespace UStallGUI.Helpers
                 {
                     foreach (var (rxId, data) in frames)
                     {
-                        if (rxId != (ushort)RecieveAddressesControlUnit.ImuAttitude &&
+                        if (DebugMode &&
+                            rxId != (ushort)RecieveAddressesControlUnit.ImuAttitude &&
                             rxId != (ushort)RecieveAddressesControlUnit.ImuGyro &&
                             rxId != (ushort)RecieveAddressesControlUnit.ImuAccel)
                         {
@@ -420,73 +429,102 @@ namespace UStallGUI.Helpers
             }
         }
 
-        private void ProcessRxBuffer(ref List<(ushort rxId, byte[] data)>? frames)
+        private void AppendRxBytes(byte[] src, int count)
         {
-            if (_rxBuffer.Count > MaxRxBufferBytes)
+            if (count >= MaxRxBufferBytes)
             {
-                _rxBuffer.RemoveRange(0, _rxBuffer.Count - MaxRxBufferBytes);
+                Buffer.BlockCopy(src, count - MaxRxBufferBytes, _rxBuf, 0, MaxRxBufferBytes);
+                _rxHead = 0;
+                _rxTail = MaxRxBufferBytes;
+                return;
             }
 
-            while (true)
+            if (_rxTail + count > MaxRxBufferBytes)
             {
-                // Minimum Waveshare CAN data frame is 5 bytes (0-byte DLC: AA C0 ID_L ID_H 55)
-                if (_rxBuffer.Count < 5)
-                    return;
-
-                // Sync to 0xAA start byte
-                if (_rxBuffer[0] != 0xAA)
+                int unread = _rxTail - _rxHead;
+                if (unread + count > MaxRxBufferBytes)
                 {
-                    _rxBuffer.RemoveAt(0);
+                    // Drop oldest unread bytes to stay bounded
+                    int keep = MaxRxBufferBytes - count;
+                    Buffer.BlockCopy(_rxBuf, _rxTail - keep, _rxBuf, 0, keep);
+                    _rxHead = 0;
+                    _rxTail = keep;
+                }
+                else
+                {
+                    if (unread > 0)
+                        Buffer.BlockCopy(_rxBuf, _rxHead, _rxBuf, 0, unread);
+                    _rxHead = 0;
+                    _rxTail = unread;
+                }
+            }
+
+            Buffer.BlockCopy(src, 0, _rxBuf, _rxTail, count);
+            _rxTail += count;
+        }
+
+        private void ProcessRxBuffer(ref List<(ushort rxId, byte[] data)>? frames)
+        {
+            while (_rxTail - _rxHead >= 5)
+            {
+                // Sync to 0xAA start byte
+                if (_rxBuf[_rxHead] != 0xAA)
+                {
+                    _rxHead++;
                     continue;
                 }
 
-                byte header = _rxBuffer[1];
+                byte header = _rxBuf[_rxHead + 1];
                 int frameType = header >> 4;
                 int dlc = header & 0x0F;
+                int available = _rxTail - _rxHead;
 
                 // Skip 29-bit extended CAN frames (0xE0..0xE8: AA + header + 4-byte ID + data(dlc) + 0x55)
                 if (frameType == 0x0E && dlc <= 8)
                 {
                     int extFrameLen = dlc + 7;
-                    if (_rxBuffer.Count < extFrameLen)
-                        return;
+                    if (available < extFrameLen)
+                        break;
 
-                    if (_rxBuffer[extFrameLen - 1] == 0x55)
-                    {
-                        _rxBuffer.RemoveRange(0, extFrameLen);
-                        continue;
-                    }
-                    _rxBuffer.RemoveAt(0);
+                    if (_rxBuf[_rxHead + extFrameLen - 1] == 0x55)
+                        _rxHead += extFrameLen;
+                    else
+                        _rxHead++;
                     continue;
                 }
 
                 // Check for standard CAN data frame: high nibble == 0xC and valid DLC (0..8)
                 if (frameType != 0x0C || dlc > 8)
                 {
-                    _rxBuffer.RemoveAt(0);
+                    _rxHead++;
                     continue;
                 }
 
                 int frameLen = dlc + 5; // AA + header + ID_L + ID_H + data(dlc) + 0x55
-                if (_rxBuffer.Count < frameLen)
-                    return;
+                if (available < frameLen)
+                    break;
 
-                // Check end byte 0x55
-                if (_rxBuffer[frameLen - 1] != 0x55)
+                if (_rxBuf[_rxHead + frameLen - 1] != 0x55)
                 {
-                    _rxBuffer.RemoveAt(0);
+                    _rxHead++;
                     continue;
                 }
 
-                ushort rxId = (ushort)((_rxBuffer[3] << 8) | _rxBuffer[2]);
+                ushort rxId = (ushort)((_rxBuf[_rxHead + 3] << 8) | _rxBuf[_rxHead + 2]);
                 var data = dlc > 0 ? new byte[dlc] : Array.Empty<byte>();
                 if (dlc > 0)
-                    _rxBuffer.CopyTo(4, data, 0, dlc);
+                    Buffer.BlockCopy(_rxBuf, _rxHead + 4, data, 0, dlc);
 
-                _rxBuffer.RemoveRange(0, frameLen);
+                _rxHead += frameLen;
 
                 frames ??= new List<(ushort rxId, byte[] data)>();
                 frames.Add((rxId, data));
+            }
+
+            if (_rxHead == _rxTail)
+            {
+                _rxHead = 0;
+                _rxTail = 0;
             }
         }
 
@@ -540,12 +578,25 @@ namespace UStallGUI.Helpers
 
         private void TriggerCallback(ushort rxId, byte[] data)
         {
-            Action<ushort, byte[]> handler;
+            Action<ushort, byte[]>? handler;
             lock (_cbLock)
             {
                 _callbacks.TryGetValue(rxId, out handler);
             }
-            handler?.Invoke(rxId, data);
+            if (handler == null)
+                return;
+
+            foreach (Action<ushort, byte[]> sub in handler.GetInvocationList())
+            {
+                try
+                {
+                    sub(rxId, data);
+                }
+                catch (Exception ex)
+                {
+                    Log($"CAN callback error (ID {rxId}): {ex.Message}");
+                }
+            }
         }
 
         public bool SendFrame(ushort txId, byte[] data = null)
