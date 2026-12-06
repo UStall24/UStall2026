@@ -86,7 +86,7 @@ run_case("Mode Switch with 0-Byte Drive Frame Preserves RC Overrides", function(
     assert_eq(#CAN.dev1.tx_queue, 0, "Legacy IDs 50/80/160 ignored")
 end)
 
-run_case("Init Thrusters Arming (ID 60 -> 61, Mode 0)", function()
+run_case("Arm Thrusters (ID 60 -> 61, Mode 0)", function()
     CAN.dev1:push_rx(60, {})
     update()
     assert_true(arming:is_armed(), "Vehicle should be armed")
@@ -98,7 +98,7 @@ run_case("Init Thrusters Arming (ID 60 -> 61, Mode 0)", function()
     assert_eq(f:data(1), 0)
 end)
 
-run_case("Pilot Drive Static Throttle (ID 100 -> RC Overrides)", function()
+run_case("Pilot Drive Stabilize Mode (ID 100 -> RC Overrides)", function()
     CAN.dev1:push_rx(60, {})
     update()
     CAN.dev1.tx_queue = {}
@@ -114,7 +114,7 @@ run_case("Pilot Drive Static Throttle (ID 100 -> RC Overrides)", function()
     assert_true(math.abs(rc:get_channel(4).override_pwm - 1700) <= 2, "RC4 Yaw")
 end)
 
-run_case("Pilot Drive Dynamic Throttle (ID 110 -> Mode 2 ALT_HOLD)", function()
+run_case("Pilot Drive Depth Hold Mode (ID 110 -> Mode 2 ALT_HOLD)", function()
     CAN.dev1:push_rx(60, {})
     update()
     CAN.dev1.tx_queue = {}
@@ -188,7 +188,7 @@ run_case("Auto-Surface on 2 Missed Health Pings & Recovery (ID 41/40 [2])", func
     assert_eq(#CAN.dev1.tx_queue, 0, "No echo on ID 40 [2]")
 end)
 
-run_case("Deinit Thrusters Disarms & Releases RC Overrides (ID 70)", function()
+run_case("Disarm Thrusters Releases RC Overrides (ID 70)", function()
     CAN.dev1:push_rx(60, {})
     update()
     CAN.dev1.tx_queue = {}
@@ -765,9 +765,11 @@ run_case("External GCS Arm Resets Watchdog & Heartbeat Timers Cleanly", function
 end)
 
 run_case("External GCS Disarm Cancels Active Motor Test", function()
+    vehicle._mode = 2 -- ALT_HOLD before test
     CAN.dev1:push_rx(170, {160, 128, 128, 128, 128, 128, 100})
     update()
     assert_eq(arming:is_armed(), true)
+    assert_eq(vehicle:get_mode(), 19, "Entered MANUAL for motor test")
     CAN.dev1.tx_queue = {}
 
     -- External disarm mid-test
@@ -775,11 +777,37 @@ run_case("External GCS Disarm Cancels Active Motor Test", function()
     arming._armed = false
     update()
     assert_eq(SRV_Channels.outputs[0].pwm, 1500, "Motor output neutralized on external disarm")
+    assert_eq(vehicle:get_mode(), 2, "Restored ALT_HOLD mode on external mid-test disarm")
 
     -- Advance past original test duration -> must NOT emit stale ID 171 completion
     mock.advance_time(1000)
     update()
     assert_eq(#CAN.dev1.tx_queue, 0, "No stale ID 171 after external disarm")
+end)
+
+run_case("Health Ping Masking & Mode Restore During Disarmed Motor Test", function()
+    vehicle._mode = 2 -- ALT_HOLD before test, disarmed
+    CAN.dev1:push_rx(170, {160, 128, 128, 128, 128, 128, 100})
+    update()
+    assert_eq(arming:is_armed(), true, "Physically armed during bench test")
+    assert_eq(vehicle:get_mode(), 19, "Physically in MANUAL during bench test")
+    CAN.dev1.tx_queue = {}
+
+    -- Health probe during disarmed motor test must mask transient arm/MANUAL state
+    CAN.dev1:push_rx(40, {})
+    update()
+    local h = table.remove(CAN.dev1.tx_queue, 1)
+    assert_true(h ~= nil and h:id_signed() == 41 and h:dlc() == 3, "Health reply sent")
+    assert_eq(h:data(0), 1, "GUI probe marker")
+    assert_eq(h:data(1), 0, "Masked armed=0 during disarmed bench test")
+    assert_eq(h:data(2), 2, "Reported saved ALT_HOLD mode during disarmed bench test")
+
+    -- Emergency ID 70 disarm mid-test must restore saved ALT_HOLD mode
+    CAN.dev1.tx_queue = {}
+    CAN.dev1:push_rx(70, {})
+    update()
+    assert_eq(arming:is_armed(), false, "Disarmed")
+    assert_eq(vehicle:get_mode(), 2, "Restored ALT_HOLD mode on ID 70 mid-test disarm")
 end)
 
 print(string.rep("=", 72))

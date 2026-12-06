@@ -1,3 +1,5 @@
+using UStallGUI.Model;
+
 namespace UStallGUI.Helpers
 {
     /// <summary>
@@ -22,7 +24,7 @@ namespace UStallGUI.Helpers
     /// Each response ID is defined as the corresponding send ID + 1.
     /// The ControllerValues don't have a response.
     /// </summary>
-    public enum RecieveAddressesControlUnit : ushort
+    public enum ReceiveAddressesControlUnit : ushort
     {
         Health = 41,
         ArmThrusters = 61,
@@ -33,5 +35,42 @@ namespace UStallGUI.Helpers
         ImuAttitude = 182,
         ImuGyro = 183,
         ImuAccel = 184
+    }
+
+    /// <summary>
+    /// Single source of truth for mapping between GUI <see cref="FlightMode"/>,
+    /// ArduSub numeric mode IDs, CAN drive arbitration IDs, and display names.
+    /// </summary>
+    public static class FlightModeExtensions
+    {
+        public static byte ToArduSubMode(this FlightMode mode) => mode switch
+        {
+            FlightMode.Manual => 19,
+            FlightMode.DepthHold => 2,
+            _ => 0,
+        };
+
+        public static SendAddressesControlUnit ToDriveCanId(this FlightMode mode) => mode switch
+        {
+            FlightMode.Manual => SendAddressesControlUnit.ApplyControllerValues_Manual,
+            FlightMode.DepthHold => SendAddressesControlUnit.ApplyControllerValues_DepthHold,
+            _ => SendAddressesControlUnit.ApplyControllerValues_Stabilize,
+        };
+
+        public static FlightMode? TryFromArduSubMode(byte arduSubMode) => arduSubMode switch
+        {
+            0 => FlightMode.Stabilize,
+            2 => FlightMode.DepthHold,
+            19 => FlightMode.Manual,
+            _ => null,
+        };
+
+        public static string FormatArduSubMode(byte arduSubMode) => arduSubMode switch
+        {
+            0 => "STABILIZE",
+            2 => "DEPTH_HOLD",
+            19 => "MANUAL",
+            _ => $"MODE {arduSubMode}",
+        };
     }
 }

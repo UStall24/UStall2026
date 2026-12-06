@@ -293,7 +293,7 @@ namespace UStallGUI.ViewModel
                 return;
             }
 
-            int speedLimit = Math.Clamp(ControllerHandlerViewModel.MaxThrusterSpeedPercent, 0, 100);
+            int speedLimit = Math.Clamp(SetupHandlerViewModel.Instance?.MaxThrusterSpeedPercent ?? 100, 0, 100);
             double factor = speedLimit / 100.0;
             int effectivePwm = 1500 + (int)Math.Round((TestThrust - 1500) * factor);
 
@@ -321,7 +321,7 @@ namespace UStallGUI.ViewModel
                 MainWindowViewModel.Instance.LogToControlBox($"Testing Motor M{motorIndex + 1} at {effectivePwm} µs (Speed Limit: {speedLimit}%)...");
                 var resp = await can.SendAndWaitForResponseAsync(
                     (ushort)SendAddressesControlUnit.TestMotor,
-                    (ushort)RecieveAddressesControlUnit.TestMotor,
+                    (ushort)ReceiveAddressesControlUnit.TestMotor,
                     payload,
                     duration * 10 + 500);
 
@@ -345,31 +345,22 @@ namespace UStallGUI.ViewModel
             bool allOk = true;
             for (int m = 0; m < 6; m++)
             {
-                var dirRes = await can.GetParamAsync($"MOT_{m + 1}_DIRECTION", 400);
+                string name = $"MOT_{m + 1}_DIRECTION";
+                var dirRes = await can.GetParamAsync(name, 400);
                 if (dirRes.Ok)
-                {
-                    bool rev = dirRes.Value < 0f;
-                    Thrusters[m].IsReversed = rev;
-                    _syncedReversed[m] = rev;
-                }
+                    SyncParameterFromPixhawk(name, dirRes.Value);
                 else
                     allOk = false;
             }
 
             for (int port = 1; port <= 6; port++)
             {
-                var fnRes = await can.GetParamAsync($"SERVO{port}_FUNCTION", 400);
+                string name = $"SERVO{port}_FUNCTION";
+                var fnRes = await can.GetParamAsync(name, 400);
                 if (fnRes.Ok)
-                {
-                    int fn = (int)Math.Round(fnRes.Value);
-                    _syncedServoFn[port - 1] = fn;
-                    if (fn >= 33 && fn <= 38)
-                        Thrusters[fn - 33].SelectedPortIndex = port - 1;
-                }
+                    SyncParameterFromPixhawk(name, fnRes.Value);
                 else
-                {
                     allOk = false;
-                }
             }
 
             if (allOk)
@@ -391,31 +382,15 @@ namespace UStallGUI.ViewModel
             {
                 bool motorOk = await PullMotorConfigAsync();
 
-                int[] gains = new int[6];
                 bool gainOk = true;
                 for (int i = 0; i < 6; i++)
                 {
-                    var gRes = await can.GetParamAsync($"SCR_USER{i + 1}", 400);
+                    string name = $"SCR_USER{i + 1}";
+                    var gRes = await can.GetParamAsync(name, 400);
                     if (gRes.Ok)
-                    {
-                        int raw = (int)Math.Round(gRes.Value);
-                        gains[i] = (raw >= 1 && raw <= 101) ? Math.Clamp(raw - 1, 0, 100) : 100;
-                        _syncedGains[i] = gains[i];
-                    }
+                        SyncParameterFromPixhawk(name, gRes.Value);
                     else
-                    {
                         gainOk = false;
-                    }
-                }
-
-                if (gainOk)
-                {
-                    GainForward = gains[0];
-                    GainLateral = gains[1];
-                    GainHeave = gains[2];
-                    GainYaw = gains[3];
-                    GainPitch = gains[4];
-                    GainRoll = gains[5];
                 }
 
                 var minRes = await can.GetParamAsync("MOT_PWM_MIN", 400);
@@ -642,9 +617,16 @@ namespace UStallGUI.ViewModel
             }
 
             float targetYawDeg = _selectedForwardReferenceIndex == 1 ? -60f : 60f;
-            var enableRes = await can.SetParamAsync("CUST_ROT_ENABLE", 1f, saveToFlash: true, 400);
-            if (!enableRes.Ok)
+            var curEnableRes = await can.GetParamAsync("CUST_ROT_ENABLE", 400);
+            if (!curEnableRes.Ok)
                 return (false, false, false);
+
+            if ((int)Math.Round(curEnableRes.Value) != 1)
+            {
+                var enableRes = await can.SetParamAsync("CUST_ROT_ENABLE", 1f, saveToFlash: true, 400);
+                if (!enableRes.Ok)
+                    return (false, false, false);
+            }
 
             var curYawRes = await can.GetParamAsync("CUST_ROT1_YAW", 400);
             if (!curYawRes.Ok)
@@ -655,13 +637,27 @@ namespace UStallGUI.ViewModel
                 return (false, false, false);
             }
 
+            var curRollRes = await can.GetParamAsync("CUST_ROT1_ROLL", 400);
+            var curPitchRes = await can.GetParamAsync("CUST_ROT1_PITCH", 400);
+            if (!curRollRes.Ok || !curPitchRes.Ok)
+                return (false, false, false);
+
+            bool rollChanged = Math.Abs(curRollRes.Value) > 0.1f;
+            bool pitchChanged = Math.Abs(curPitchRes.Value) > 0.1f;
             bool yawChanged = Math.Abs(curYawRes.Value - targetYawDeg) > 0.1f;
-            var rollRes = await can.SetParamAsync("CUST_ROT1_ROLL", 0f, saveToFlash: true, 400);
-            var pitchRes = await can.SetParamAsync("CUST_ROT1_PITCH", 0f, saveToFlash: true, 400);
-            var yawRes = await can.SetParamAsync("CUST_ROT1_YAW", targetYawDeg, saveToFlash: true, 400);
-            var orientRes = await can.SetParamAsync("AHRS_ORIENTATION", 100f, saveToFlash: true, 400); // ROTATION_CUSTOM_1
-            bool allOk = rollRes.Ok && pitchRes.Ok && yawRes.Ok && orientRes.Ok;
-            return (allOk, allOk && (yawChanged || curOrient != 100), false);
+            bool orientChanged = curOrient != 100;
+
+            bool allOk = true;
+            if (rollChanged)
+                allOk &= (await can.SetParamAsync("CUST_ROT1_ROLL", 0f, saveToFlash: true, 400)).Ok;
+            if (pitchChanged)
+                allOk &= (await can.SetParamAsync("CUST_ROT1_PITCH", 0f, saveToFlash: true, 400)).Ok;
+            if (yawChanged)
+                allOk &= (await can.SetParamAsync("CUST_ROT1_YAW", targetYawDeg, saveToFlash: true, 400)).Ok;
+            if (orientChanged)
+                allOk &= (await can.SetParamAsync("AHRS_ORIENTATION", 100f, saveToFlash: true, 400)).Ok; // ROTATION_CUSTOM_1
+
+            return (allOk, allOk && (rollChanged || pitchChanged || yawChanged || orientChanged), false);
         }
 
         public void SyncParameterFromPixhawk(string name, float value)

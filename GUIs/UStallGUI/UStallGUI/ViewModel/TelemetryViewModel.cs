@@ -291,7 +291,7 @@ namespace UStallGUI.ViewModel
 
         public void StopStreamImmediate()
         {
-            _isTabVisible = false;
+            // Keep _isTabVisible intact so SyncStreamIfOpenAsync() resumes automatically on reconnect
             IsStreaming = false;
             _uiRefreshTimer?.Stop();
             _keepAliveTimer?.Stop();
@@ -335,7 +335,7 @@ namespace UStallGUI.ViewModel
             {
                 await _can.SendAndWaitForResponseAsync(
                     (ushort)SendAddressesControlUnit.ImuConfig,
-                    (ushort)RecieveAddressesControlUnit.ImuConfig,
+                    (ushort)ReceiveAddressesControlUnit.ImuConfig,
                     new byte[] { rateHz, mask },
                     400);
             }

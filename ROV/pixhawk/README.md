@@ -22,7 +22,7 @@ This directory contains the translation layer, test bench, and configuration doc
 |   (CAN_P2_DRIVER=2, CAN_D2_PROTOCOL=12, CAN_P2_BITRATE=125k) |
 |   |                                                          |
 |   v                                                          |
-| Lua Script: /APM/scripts/can_bridge.lua (v1.9)               |
+| Lua Script: /APM/scripts/can_bridge.lua (v1.10)              |
 |   - Auto-detects active CAN port (CAN 1 or CAN 2)            |
 |   - Zero-allocation high-frequency CAN parsing (100 Hz)      |
 |   - Auto-detects ArduSub RCMAP parameters dynamically        |
@@ -158,7 +158,7 @@ Place `can_bridge.lua` on the Pixhawk's micro-SD card at:
 
 Reboot the Pixhawk. Monitor the GCS (QGroundControl / Mission Planner) message window for:
 ```
-ROV CAN bridge v1.9 loaded
+ROV CAN bridge v1.10 loaded
 CAN bridge: driver ready on CAN1 (buffer 25)
 ```
 
@@ -166,7 +166,7 @@ CAN bridge: driver ready on CAN1 (buffer 25)
 
 ## 5. CAN ID Protocol Reference
 
-All communication uses **11-bit standard CAN frames** at **125 kbps** between the topside PC (`LCECommunicationHelper.cs`) and `can_bridge.lua`.
+All communication uses **11-bit standard CAN frames** at **125 kbps** between the topside PC (`UsbCANWrapper.cs` / `LCECommunicationHelper.cs`) and `can_bridge.lua`.
 
 | Command | TX ID (GUI -> Pixhawk) | RX ID (Pixhawk -> GUI) | TX Payload | RX Payload | Description / ArduSub Action |
 | :--- | :---: | :---: | :--- | :--- | :--- |
@@ -232,10 +232,10 @@ lua ROV/pixhawk/test_bench/test_can_bridge.lua
 
 ### Test Bench Files:
 * `test_bench/mock_ardupilot.lua`: Comprehensive mock of all ArduSub Lua runtime globals (`CAN`, `CANFrame`, `rc`, `SRV_Channels`, `arming`, `vehicle`, `ahrs`, `gcs`, `millis`, `param`).
-* `test_bench/test_can_bridge.lua`: Single-source-of-truth pure-Lua verification suite (33 end-to-end test cases covering protocol, safety, failsafes, motor tests, unified params, and IMU streaming).
+* `test_bench/test_can_bridge.lua`: Single-source-of-truth pure-Lua verification suite (34 end-to-end test cases covering protocol, safety, failsafes, motor tests, unified params, and IMU streaming).
 * `test_bench/run_test_bench.py`: Thin Python `ctypes` launcher that executes `test_can_bridge.lua` directly via `lua55.dll`.
 
-### Verified Test Cases (33):
+### Verified Test Cases (34):
 1. **Health Ping (ID 40 -> 41):** Connection probe and live `[1, armed, mode]` telemetry.
 2. **Mode Switch with 0-Byte Drive Frame & Legacy ID Rejection:** Verifies 0-byte `ID 90/100/110` switches flight mode without overwriting RC overrides, and legacy IDs (`50`/`80`/`160`) are ignored.
 3. **Arm Thrusters (ID 60 -> 61):** Arming into default `STABILIZE` mode and actual mode reporting.
@@ -268,4 +268,5 @@ lua ROV/pixhawk/test_bench/test_can_bridge.lua
 30. **Heartbeat ACK Idle Keep-Alive & 30 s Max Auto-Surface Disarm:** Verifies `ID 40 [2]` replies prevent surfacing while idle, and verifies automatic disarm after `30 s` of surfacing.
 31. **Motor Test Failure Recovery:** Verifies arm failure or `SRV_Channels` output error cleanly restores prior flight mode and disarms.
 32. **External GCS Arm Timer Reset:** Verifies arming externally from GCS cleanly initializes watchdog and heartbeat timers.
-33. **External GCS Disarm Cancels Active Motor Test:** Verifies external disarm mid-test neutralizes motor outputs and suppresses stale `ID 171`.
+33. **External GCS Disarm Cancels Active Motor Test:** Verifies external disarm mid-test neutralizes motor outputs, restores prior flight mode, and suppresses stale `ID 171`.
+34. **Health Ping Masking & Mode Restore During Disarmed Motor Test:** Verifies `ID 40` health pings during a disarmed bench test report `armed = 0` and prior mode (preventing GUI `IsArmed` desync), and `ID 70` mid-test disarm restores the prior flight mode.

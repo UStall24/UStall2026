@@ -52,6 +52,7 @@ namespace UStallGUI
 
                     if (result == MessageBoxResult.Yes)
                     {
+                        App.Instance.ControllerHandlerViewModelGetter?.StopPolling();
                         setupVm.DisarmBeforeClose();
                     }
                 }
@@ -64,7 +65,7 @@ namespace UStallGUI
                 App.Instance.ControllerHandlerViewModelGetter?.StopPolling();
                 App.Instance.TelemetryViewModelGetter?.StopStreamImmediate();
                 App.Instance.CameraStreamViewModelGetter?.Cleanup(); // Stop current running capturing tasks of the camera feed
-                App.Instance.SetupHandlerViewModelGetter?.DisconnectFromLCE();
+                App.Instance.SetupHandlerViewModelGetter?.DisconnectFromPixhawk();
             };
 
             // Restore last saved window position, size, and state

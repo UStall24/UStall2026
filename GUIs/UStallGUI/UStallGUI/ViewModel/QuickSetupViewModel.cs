@@ -1,11 +1,12 @@
 using GalaSoft.MvvmLight;
 using GalaSoft.MvvmLight.CommandWpf;
+using System.ComponentModel;
 
 namespace UStallGUI.ViewModel
 {
     public class QuickSetupViewModel : ObservableObject
     {
-        public static QuickSetupViewModel Instance;
+        public static QuickSetupViewModel? Instance { get; private set; }
 
         public RelayCommand ConnectToPixhawk_Command { get; }
         public RelayCommand ArmThrusters_Command { get; }
@@ -17,123 +18,79 @@ namespace UStallGUI.ViewModel
 
         public string ArmedStatusText => SetupHandlerViewModel.Instance?.ArmedStatusText ?? "DISARMED";
 
-        public void NotifyArmedStateChanged()
-        {
-            RaisePropertyChanged(nameof(IsArmed));
-            RaisePropertyChanged(nameof(ArmedStatusText));
-        }
-
         public int SelectedFlightModeIndex
         {
-            get => SetupHandlerViewModel.Instance != null ? SetupHandlerViewModel.Instance.SelectedFlightModeIndex : 1;
+            get => SetupHandlerViewModel.Instance?.SelectedFlightModeIndex ?? 1;
             set
             {
                 if (SetupHandlerViewModel.Instance != null)
                 {
                     SetupHandlerViewModel.Instance.SelectedFlightModeIndex = value;
-                    RaisePropertyChanged(nameof(SelectedFlightModeIndex));
                 }
             }
         }
 
-        public void NotifyFlightModeChanged()
-        {
-            RaisePropertyChanged(nameof(SelectedFlightModeIndex));
-        }
-
         public int MaxThrusterSpeedPercent
         {
-            get => SetupHandlerViewModel.Instance != null ? SetupHandlerViewModel.Instance.MaxThrusterSpeedPercent : 100;
+            get => SetupHandlerViewModel.Instance?.MaxThrusterSpeedPercent ?? 100;
             set
             {
                 if (SetupHandlerViewModel.Instance != null)
                 {
                     SetupHandlerViewModel.Instance.MaxThrusterSpeedPercent = value;
-                    RaisePropertyChanged(nameof(MaxThrusterSpeedPercent));
                 }
             }
-        }
-
-        public void NotifyMaxThrusterSpeedChanged()
-        {
-            RaisePropertyChanged(nameof(MaxThrusterSpeedPercent));
-        }
-
-        public void NotifyActionBusyChanged()
-        {
-            ConnectToPixhawk_Command?.RaiseCanExecuteChanged();
-            ArmThrusters_Command?.RaiseCanExecuteChanged();
-            DisarmThrusters_Command?.RaiseCanExecuteChanged();
         }
 
         public QuickSetupViewModel()
         {
             Instance = this;
 
-            ConnectToPixhawk_Command = new RelayCommand(ConnectToControlUnit, () => SetupHandlerViewModel.Instance?.CanConnect ?? true);
-            ArmThrusters_Command = new RelayCommand(ArmThrusters, () => SetupHandlerViewModel.Instance?.CanArm ?? true);
-            DisarmThrusters_Command = new RelayCommand(DisarmThrusters, () => SetupHandlerViewModel.Instance?.CanDisarm ?? true);
-            CheckConnection_Command = new RelayCommand(SendHealthMessage);
-            ConnectToController_Command = new RelayCommand(ConnectToController);
-        }
+            ConnectToPixhawk_Command = new RelayCommand(
+                () => _ = SetupHandlerViewModel.Instance?.ConnectToPixhawkAsync(),
+                () => SetupHandlerViewModel.Instance?.CanConnect ?? true);
+            ArmThrusters_Command = new RelayCommand(
+                () => _ = SetupHandlerViewModel.Instance?.ArmThrustersAsync(),
+                () => SetupHandlerViewModel.Instance?.CanArm ?? true);
+            DisarmThrusters_Command = new RelayCommand(
+                () => _ = SetupHandlerViewModel.Instance?.DisarmThrustersAsync(),
+                () => SetupHandlerViewModel.Instance?.CanDisarm ?? true);
+            CheckConnection_Command = new RelayCommand(
+                () => _ = SetupHandlerViewModel.Instance?.SendHealthMessageAsync());
+            ConnectToController_Command = new RelayCommand(
+                () => ControllerHandlerViewModel.Instance?.SetController(0));
 
-        private void ConnectToControlUnit()
-        {
             if (SetupHandlerViewModel.Instance != null)
             {
-                _ = SetupHandlerViewModel.Instance.ConnectToControlUnitAsync();
-            }
-            else
-            {
-                MainWindowViewModel.Instance.LogToControlBox("SetupHandlerViewModel not initialized.");
+                SetupHandlerViewModel.Instance.PropertyChanged += OnSetupPropertyChanged;
             }
         }
 
-        private void ArmThrusters()
+        private void OnSetupPropertyChanged(object? sender, PropertyChangedEventArgs e)
         {
-            if (SetupHandlerViewModel.Instance != null)
+            switch (e.PropertyName)
             {
-                _ = SetupHandlerViewModel.Instance.ArmThrustersAsync();
-            }
-            else
-            {
-                MainWindowViewModel.Instance.LogToControlBox("SetupHandlerViewModel not initialized.");
-            }
-        }
-
-        private void DisarmThrusters()
-        {
-            if (SetupHandlerViewModel.Instance != null)
-            {
-                _ = SetupHandlerViewModel.Instance.DisarmThrustersAsync();
-            }
-            else
-            {
-                MainWindowViewModel.Instance.LogToControlBox("SetupHandlerViewModel not initialized.");
-            }
-        }
-
-        private void SendHealthMessage()
-        {
-            if (SetupHandlerViewModel.Instance != null)
-            {
-                _ = SetupHandlerViewModel.Instance.SendHealthMessageAsync();
-            }
-            else
-            {
-                MainWindowViewModel.Instance.LogToControlBox("SetupHandlerViewModel not initialized.");
-            }
-        }
-
-        private void ConnectToController()
-        {
-            if (ControllerHandlerViewModel.Instance != null)
-            {
-                ControllerHandlerViewModel.Instance.SetController(0);
-            }
-            else
-            {
-                MainWindowViewModel.Instance.LogToControlBox("ControllerHandlerViewModel not initialized.");
+                case nameof(SetupHandlerViewModel.IsArmed):
+                    RaisePropertyChanged(nameof(IsArmed));
+                    break;
+                case nameof(SetupHandlerViewModel.ArmedStatusText):
+                    RaisePropertyChanged(nameof(ArmedStatusText));
+                    break;
+                case nameof(SetupHandlerViewModel.SelectedFlightModeIndex):
+                    RaisePropertyChanged(nameof(SelectedFlightModeIndex));
+                    break;
+                case nameof(SetupHandlerViewModel.MaxThrusterSpeedPercent):
+                    RaisePropertyChanged(nameof(MaxThrusterSpeedPercent));
+                    break;
+                case nameof(SetupHandlerViewModel.CanConnect):
+                    ConnectToPixhawk_Command.RaiseCanExecuteChanged();
+                    break;
+                case nameof(SetupHandlerViewModel.CanArm):
+                    ArmThrusters_Command.RaiseCanExecuteChanged();
+                    break;
+                case nameof(SetupHandlerViewModel.CanDisarm):
+                    DisarmThrusters_Command.RaiseCanExecuteChanged();
+                    break;
             }
         }
     }

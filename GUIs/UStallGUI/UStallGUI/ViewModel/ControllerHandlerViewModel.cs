@@ -74,23 +74,10 @@ namespace UStallGUI.ViewModel
             }
         }
 
-        /// <summary>
-        /// Active flight mode sent with controller frames:
-        /// Manual (CAN ID 90 -> ArduSub MANUAL),
-        /// Stabilize (CAN ID 100 -> ArduSub STABILIZE),
-        /// DepthHold (CAN ID 110 -> ArduSub ALT_HOLD).
-        /// </summary>
-        public static FlightMode CurrentFlightMode = FlightMode.Stabilize;
-
-        /// <summary>
-        /// Cached global max thruster speed limit (0..100%) enforced on Pixhawk via MOT_PWM_MIN/MAX;
-        /// used by bench motor tests to preview effective PWM and deadband.
-        /// </summary>
-        public static int MaxThrusterSpeedPercent = 100;
-
         // 50 Hz (20 ms interval) matches ArduSub update rate without saturating the 125 kbps CAN bus
         private readonly int pollingFrequency = 50;
         private volatile bool keepPolling = false;
+        private readonly byte[] _drivePayload = new byte[6];
 
         // Properties for binding
         public ControllerModel CurrentControllerModel { get; set; } = new();
@@ -182,16 +169,11 @@ namespace UStallGUI.ViewModel
         {
             // Only stream 50 Hz drive frames when armed and Control Input is active
             // (avoids wasting ~45% of 125 kbps CAN bus bandwidth while disarmed)
-            if (can != null && can.IsOpen && sendControllerValues && (SetupHandlerViewModel.Instance?.IsArmed ?? false))
+            var setup = SetupHandlerViewModel.Instance;
+            if (can != null && can.IsOpen && sendControllerValues && (setup?.IsArmed ?? false))
             {
-                var command = CurrentFlightMode switch
-                {
-                    FlightMode.Manual => SendAddressesControlUnit.ApplyControllerValues_Manual,
-                    FlightMode.DepthHold => SendAddressesControlUnit.ApplyControllerValues_DepthHold,
-                    _ => SendAddressesControlUnit.ApplyControllerValues_Stabilize,
-                };
-
-                can.SendFrame((ushort)command, GetMappedPayload());
+                FlightMode mode = setup!.SelectedFlightMode;
+                can.SendFrame((ushort)mode.ToDriveCanId(), FillMappedPayload());
             }
         }
 
@@ -384,18 +366,15 @@ namespace UStallGUI.ViewModel
             }
         }
 
-        private byte[] GetMappedPayload()
+        private byte[] FillMappedPayload()
         {
-            return new byte[]
-            {
-                ResolveMapping(ControllerMappings[0].SelectedIndex), // Forward/Backward
-                ResolveMapping(ControllerMappings[1].SelectedIndex), // Left/Right
-               // ResolveMapping(ControllerMappings[2].SelectedIndex), // Up/Down
-                (byte)Math.Clamp(ResolveMapping(ControllerMappings[2].SelectedIndex)+ CurrentControllerModel.UpDownOffset,0,255),  // ofsett fun
-                ResolveMapping(ControllerMappings[3].SelectedIndex), // Yaw
-                ResolveMapping(ControllerMappings[4].SelectedIndex), // Pitch
-                ResolveMapping(ControllerMappings[5].SelectedIndex), // Roll
-            };
+            _drivePayload[0] = ResolveMapping(ControllerMappings[0].SelectedIndex); // Forward/Backward
+            _drivePayload[1] = ResolveMapping(ControllerMappings[1].SelectedIndex); // Left/Right
+            _drivePayload[2] = (byte)Math.Clamp(ResolveMapping(ControllerMappings[2].SelectedIndex) + CurrentControllerModel.UpDownOffset, 0, 255); // Up/Down
+            _drivePayload[3] = ResolveMapping(ControllerMappings[3].SelectedIndex); // Yaw
+            _drivePayload[4] = ResolveMapping(ControllerMappings[4].SelectedIndex); // Pitch
+            _drivePayload[5] = ResolveMapping(ControllerMappings[5].SelectedIndex); // Roll
+            return _drivePayload;
         }
     }
 

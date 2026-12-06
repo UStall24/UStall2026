@@ -78,19 +78,21 @@ namespace UStallGUI.Helpers
             return FrameSend(sp, cmdFrame, cmdFrame.Length) < 0 ? -1 : 0;
         }
 
-        public static int SendDataFrame(SerialPort sp, CanusbFrameType frameType, byte idLsb, byte idMsb, byte[] data, int dlc)
+        public static int SendDataFrame(SerialPort sp, CanusbFrameType frameType, byte idLsb, byte idMsb, byte[] data, int dlc, byte[]? frameBuffer = null)
         {
-            if (dlc < 0 || dlc > 8)
+            if (dlc < 0 || dlc > 8 || (dlc > 0 && (data == null || data.Length < dlc)))
             {
                 Console.Error.WriteLine("Data length code (DLC) must be between 0 and 8!");
                 return -1;
             }
 
-            byte[] dataFrame = new byte[5 + dlc];
-            dataFrame[0] = 0xaa;
+            int frameLen = 5 + dlc;
+            byte[] dataFrame = (frameBuffer != null && frameBuffer.Length >= frameLen)
+                ? frameBuffer
+                : new byte[frameLen];
 
-            byte info = (byte)(0xC0 | (frameType == CanusbFrameType.CANUSB_FRAME_EXTENDED ? 0x20 : 0x00) | dlc);
-            dataFrame[1] = info;
+            dataFrame[0] = 0xaa;
+            dataFrame[1] = (byte)(0xC0 | (frameType == CanusbFrameType.CANUSB_FRAME_EXTENDED ? 0x20 : 0x00) | dlc);
             dataFrame[2] = idLsb;
             dataFrame[3] = idMsb;
 
@@ -99,7 +101,7 @@ namespace UStallGUI.Helpers
 
             dataFrame[4 + dlc] = 0x55;
 
-            return FrameSend(sp, dataFrame, dataFrame.Length) < 0 ? -1 : 0;
+            return FrameSend(sp, dataFrame, frameLen) < 0 ? -1 : 0;
         }
 
         public static SerialPort AdapterInit(string portName)

@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO.Ports;
@@ -46,22 +47,28 @@ namespace UStallGUI.Helpers
         private const int MaxRxBufferBytes = 4096;
         private static readonly byte[] HeartbeatAckPayload = new byte[] { 2 };
 
+        private readonly object _connectLock = new();
         private readonly object _txLock = new();
         private readonly object _rxLock = new();
         private readonly object _cbLock = new();
         private readonly SemaphoreSlim _paramLock = new(1, 1);
         private byte _paramSeq = 0;
+
+        // Reusable buffers to avoid per-frame GC churn on hot TX/RX paths
+        private readonly byte[] _txFrameBuf = new byte[13];
         private readonly byte[] _rxBuf = new byte[MaxRxBufferBytes];
         private int _rxHead = 0;
         private int _rxTail = 0;
-        private readonly Dictionary<ushort, Action<ushort, byte[]>> _callbacks = new();
 
-        private SerialPort sp;
-        private string comPort;
+        // Copy-on-write callback arrays so TriggerCallback allocates nothing per frame
+        private readonly Dictionary<ushort, Action<ushort, byte[]>[]> _callbacks = new();
 
-        public string ComPort => comPort;
+        private volatile SerialPort? _sp;
+        private volatile string? _comPort;
+
+        public string? ComPort => _comPort;
         public bool DebugMode { get; set; } = false;
-        public bool IsOpen => sp != null && sp.IsOpen;
+        public bool IsOpen => _sp is { IsOpen: true };
 
         /// <summary>
         /// Fired when Pixhawk sends a 3-byte health/telemetry frame on ID 41: (isArmed, arduSubMode).
@@ -75,13 +82,14 @@ namespace UStallGUI.Helpers
         public event Action<ImuVectorSample>? ImuGyroReceived;
         public event Action<ImuVectorSample>? ImuAccelReceived;
 
-        public UsbCANWrapper()
+        public UsbCANWrapper(bool autoConnect = false)
         {
-            RegisterCallback((ushort)RecieveAddressesControlUnit.Health, OnHealthFrameReceived);
-            RegisterCallback((ushort)RecieveAddressesControlUnit.ImuAttitude, OnImuAttitudeFrameReceived);
-            RegisterCallback((ushort)RecieveAddressesControlUnit.ImuGyro, OnImuGyroFrameReceived);
-            RegisterCallback((ushort)RecieveAddressesControlUnit.ImuAccel, OnImuAccelFrameReceived);
-            ConnectToCanAdapter();
+            RegisterCallback((ushort)ReceiveAddressesControlUnit.Health, OnHealthFrameReceived);
+            RegisterCallback((ushort)ReceiveAddressesControlUnit.ImuAttitude, OnImuAttitudeFrameReceived);
+            RegisterCallback((ushort)ReceiveAddressesControlUnit.ImuGyro, OnImuGyroFrameReceived);
+            RegisterCallback((ushort)ReceiveAddressesControlUnit.ImuAccel, OnImuAccelFrameReceived);
+            if (autoConnect)
+                ConnectToCanAdapter();
         }
 
         private void Log(string msg)
@@ -101,10 +109,11 @@ namespace UStallGUI.Helpers
                 TelemetryReceived?.Invoke(data[1] == 1, data[2]);
             }
 
-            // Payload [2, ...] indicates a Pixhawk-initiated periodic health ping -> reply with [2] on ID 40
+            // Payload [2, ...] indicates a Pixhawk-initiated periodic health ping -> reply with [2] on ID 40.
+            // Dispatch off the SerialPort DataReceived thread so SendFrame never contends with Close().
             if (data[0] == 2 && IsOpen)
             {
-                SendFrame((ushort)SendAddressesControlUnit.Health, HeartbeatAckPayload);
+                ThreadPool.QueueUserWorkItem(_ => SendFrame((ushort)SendAddressesControlUnit.Health, HeartbeatAckPayload));
             }
         }
 
@@ -148,31 +157,42 @@ namespace UStallGUI.Helpers
 
         public bool FindCanAdapter()
         {
-            comPort = UsbCAN.FindComPortByName("USB-SERIAL CH340");
-            if (string.IsNullOrEmpty(comPort))
+            string? found = UsbCAN.FindComPortByName("USB-SERIAL CH340");
+            _comPort = found;
+            if (string.IsNullOrEmpty(found))
             {
                 Log("USB-SERIAL CH340 not found.");
                 return false;
             }
 
-            Log($"Using port: {comPort}");
+            Log($"Using port: {found}");
             return true;
         }
 
         public bool ConnectToCanAdapter(bool force = false)
         {
-            lock (_txLock)
+            // Serialize connect/disconnect transitions without holding _txLock during WMI or SerialPort.Close()
+            lock (_connectLock)
             {
-                if (sp != null && sp.IsOpen && !force)
+                if (!force && IsOpen)
                     return true;
 
-                if (!FindCanAdapter())
+                if (!FindCanAdapter() || string.IsNullOrEmpty(_comPort))
                     return false;
 
-                ClosePortLocked();
+                string portName = _comPort;
 
-                sp = UsbCAN.AdapterInit(comPort);
-                if (sp == null)
+                // Detach any existing port under _txLock, then close it outside _txLock to prevent DataReceived deadlocks
+                SerialPort? oldPort;
+                lock (_txLock)
+                {
+                    oldPort = _sp;
+                    _sp = null;
+                }
+                ClosePort(oldPort);
+
+                SerialPort? newPort = UsbCAN.AdapterInit(portName);
+                if (newPort == null)
                 {
                     Log("Failed to open serial port.");
                     return false;
@@ -184,28 +204,32 @@ namespace UStallGUI.Helpers
                     _rxTail = 0;
                 }
 
-                sp.DataReceived += SerialPortDataRecievedEventHandler;
+                newPort.DataReceived += SerialPortDataReceivedEventHandler;
 
-                UsbCAN.CommandSettings(
-                    sp,
-                    Speed,
-                    CanusbMode.CANUSB_MODE_NORMAL,
-                    CanusbFrameType.CANUSB_FRAME_STANDARD
-                );
+                lock (_txLock)
+                {
+                    _sp = newPort;
+                    UsbCAN.CommandSettings(
+                        newPort,
+                        Speed,
+                        CanusbMode.CANUSB_MODE_NORMAL,
+                        CanusbFrameType.CANUSB_FRAME_STANDARD
+                    );
+                }
+
                 PrintSettings();
                 return true;
             }
         }
 
-        private void ClosePortLocked()
+        private void ClosePort(SerialPort? port)
         {
-            if (sp == null)
+            if (port == null)
                 return;
 
-            try { sp.DataReceived -= SerialPortDataRecievedEventHandler; } catch { }
-            try { UsbCAN.AdapterClose(sp); } catch (Exception ex) { Log("Error closing serial port: " + ex.Message); }
-            try { sp.Dispose(); } catch { }
-            sp = null;
+            try { port.DataReceived -= SerialPortDataReceivedEventHandler; } catch { }
+            try { UsbCAN.AdapterClose(port); } catch (Exception ex) { Log("Error closing serial port: " + ex.Message); }
+            try { port.Dispose(); } catch { }
         }
 
         public async Task<byte[]> SendAndWaitForResponseAsync(
@@ -256,7 +280,7 @@ namespace UStallGUI.Helpers
         {
             var resp = await SendAndWaitForResponseAsync(
                 (ushort)SendAddressesControlUnit.Health,
-                (ushort)RecieveAddressesControlUnit.Health,
+                (ushort)ReceiveAddressesControlUnit.Health,
                 Array.Empty<byte>(),
                 timeoutMs,
                 data => data.Length > 0 && data[0] == 1);
@@ -349,7 +373,7 @@ namespace UStallGUI.Helpers
 
                     byte[] resp = await SendAndWaitForResponseAsync(
                         (ushort)SendAddressesControlUnit.Param,
-                        (ushort)RecieveAddressesControlUnit.Param,
+                        (ushort)ReceiveAddressesControlUnit.Param,
                         execFrame,
                         timeoutMs,
                         data => data.Length >= 6 && data[0] == seq);
@@ -384,11 +408,12 @@ namespace UStallGUI.Helpers
             }
         }
 
-        private void SerialPortDataRecievedEventHandler(object sender, SerialDataReceivedEventArgs e)
+        private void SerialPortDataReceivedEventHandler(object sender, SerialDataReceivedEventArgs e)
         {
+            byte[]? rented = null;
             try
             {
-                var port = sp;
+                var port = _sp;
                 if (port == null || !port.IsOpen)
                     return;
 
@@ -396,15 +421,15 @@ namespace UStallGUI.Helpers
                 if (toRead <= 0)
                     return;
 
-                var tmp = new byte[toRead];
-                int read = port.Read(tmp, 0, toRead);
+                rented = ArrayPool<byte>.Shared.Rent(toRead);
+                int read = port.Read(rented, 0, toRead);
                 if (read <= 0)
                     return;
 
                 List<(ushort rxId, byte[] data)>? frames = null;
                 lock (_rxLock)
                 {
-                    AppendRxBytes(tmp, read);
+                    AppendRxBytes(rented, read);
                     ProcessRxBuffer(ref frames);
                 }
 
@@ -413,9 +438,9 @@ namespace UStallGUI.Helpers
                     foreach (var (rxId, data) in frames)
                     {
                         if (DebugMode &&
-                            rxId != (ushort)RecieveAddressesControlUnit.ImuAttitude &&
-                            rxId != (ushort)RecieveAddressesControlUnit.ImuGyro &&
-                            rxId != (ushort)RecieveAddressesControlUnit.ImuAccel)
+                            rxId != (ushort)ReceiveAddressesControlUnit.ImuAttitude &&
+                            rxId != (ushort)ReceiveAddressesControlUnit.ImuGyro &&
+                            rxId != (ushort)ReceiveAddressesControlUnit.ImuAccel)
                         {
                             Log($"[{DateTime.Now:HH:mm:ss}] RX ID {rxId} Data: {BitConverter.ToString(data)}");
                         }
@@ -425,7 +450,12 @@ namespace UStallGUI.Helpers
             }
             catch (Exception ex)
             {
-                Log("SerialPortDataRecievedEventHandler error: " + ex.Message);
+                Log("SerialPortDataReceivedEventHandler error: " + ex.Message);
+            }
+            finally
+            {
+                if (rented != null)
+                    ArrayPool<byte>.Shared.Return(rented);
             }
         }
 
@@ -540,18 +570,19 @@ namespace UStallGUI.Helpers
 
             lock (_cbLock)
             {
-                if (_callbacks.TryGetValue(rxId, out var existing) && existing != null)
+                if (_callbacks.TryGetValue(rxId, out var existing))
                 {
-                    foreach (var del in existing.GetInvocationList())
-                    {
-                        if (del.Equals(action))
-                            return false;
-                    }
-                    _callbacks[rxId] = existing + action;
+                    if (Array.IndexOf(existing, action) >= 0)
+                        return false;
+
+                    var updated = new Action<ushort, byte[]>[existing.Length + 1];
+                    Array.Copy(existing, updated, existing.Length);
+                    updated[^1] = action;
+                    _callbacks[rxId] = updated;
                 }
                 else
                 {
-                    _callbacks[rxId] = action;
+                    _callbacks[rxId] = new[] { action };
                 }
                 return true;
             }
@@ -564,33 +595,45 @@ namespace UStallGUI.Helpers
 
             lock (_cbLock)
             {
-                if (!_callbacks.TryGetValue(rxId, out var existing) || existing == null)
+                if (!_callbacks.TryGetValue(rxId, out var existing))
                     return false;
 
-                var updated = existing - action;
-                if (updated == null)
+                int idx = Array.IndexOf(existing, action);
+                if (idx < 0)
+                    return false;
+
+                if (existing.Length == 1)
+                {
                     _callbacks.Remove(rxId);
+                }
                 else
+                {
+                    var updated = new Action<ushort, byte[]>[existing.Length - 1];
+                    if (idx > 0)
+                        Array.Copy(existing, 0, updated, 0, idx);
+                    if (idx < existing.Length - 1)
+                        Array.Copy(existing, idx + 1, updated, idx, existing.Length - idx - 1);
                     _callbacks[rxId] = updated;
+                }
                 return true;
             }
         }
 
         private void TriggerCallback(ushort rxId, byte[] data)
         {
-            Action<ushort, byte[]>? handler;
+            Action<ushort, byte[]>[]? snapshot;
             lock (_cbLock)
             {
-                _callbacks.TryGetValue(rxId, out handler);
+                _callbacks.TryGetValue(rxId, out snapshot);
             }
-            if (handler == null)
+            if (snapshot == null)
                 return;
 
-            foreach (Action<ushort, byte[]> sub in handler.GetInvocationList())
+            for (int i = 0; i < snapshot.Length; i++)
             {
                 try
                 {
-                    sub(rxId, data);
+                    snapshot[i](rxId, data);
                 }
                 catch (Exception ex)
                 {
@@ -599,7 +642,7 @@ namespace UStallGUI.Helpers
             }
         }
 
-        public bool SendFrame(ushort txId, byte[] data = null)
+        public bool SendFrame(ushort txId, byte[]? data = null)
         {
             data ??= Array.Empty<byte>();
             byte idLsb = (byte)(txId & 0xFF);
@@ -607,32 +650,40 @@ namespace UStallGUI.Helpers
 
             lock (_txLock)
             {
-                if (sp == null || !sp.IsOpen)
+                var port = _sp;
+                if (port == null || !port.IsOpen)
                     return false;
 
-                return UsbCAN.SendDataFrame(sp, CanusbFrameType.CANUSB_FRAME_STANDARD, idLsb, idMsb, data, data.Length) == 0;
+                return UsbCAN.SendDataFrame(port, CanusbFrameType.CANUSB_FRAME_STANDARD, idLsb, idMsb, data, data.Length, _txFrameBuf) == 0;
             }
         }
 
         public bool Close()
         {
-            lock (_txLock)
+            lock (_connectLock)
             {
-                ClosePortLocked();
+                SerialPort? oldPort;
+                lock (_txLock)
+                {
+                    oldPort = _sp;
+                    _sp = null;
+                }
+                ClosePort(oldPort);
             }
             return true;
         }
 
         public void PrintSettings()
         {
+            var port = _sp;
             Console.WriteLine("=== USB CAN Adapter Settings ===");
-            Console.WriteLine($"COM Port      : {comPort}");
-            Console.WriteLine($"Is Open       : {sp?.IsOpen}");
-            Console.WriteLine($"Baudrate      : {sp?.BaudRate}");
-            Console.WriteLine($"Data Bits     : {sp?.DataBits}");
-            Console.WriteLine($"Parity        : {sp?.Parity}");
-            Console.WriteLine($"Stop Bits     : {sp?.StopBits}");
-            Console.WriteLine($"Handshake     : {sp?.Handshake}");
+            Console.WriteLine($"COM Port      : {_comPort}");
+            Console.WriteLine($"Is Open       : {port?.IsOpen}");
+            Console.WriteLine($"Baudrate      : {port?.BaudRate}");
+            Console.WriteLine($"Data Bits     : {port?.DataBits}");
+            Console.WriteLine($"Parity        : {port?.Parity}");
+            Console.WriteLine($"Stop Bits     : {port?.StopBits}");
+            Console.WriteLine($"Handshake     : {port?.Handshake}");
             Console.WriteLine($"Debug Mode    : {DebugMode}");
             Console.WriteLine("================================");
         }

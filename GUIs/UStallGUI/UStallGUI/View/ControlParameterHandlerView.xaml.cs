@@ -11,7 +11,7 @@ namespace UStallGUI.View
         public ControlParameterHandlerView()
         {
             InitializeComponent();
-            DataContext = App.Instance.ControlParamterHandlerViewModelGetter;
+            DataContext = App.Instance.ControlParameterHandlerViewModelGetter;
         }
     }
 }

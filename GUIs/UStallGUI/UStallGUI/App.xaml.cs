@@ -9,7 +9,7 @@ namespace UStallGUI
         public SetupHandlerViewModel SetupHandlerViewModelGetter { get; }
         public MechProAViewModel AccessoryBoxViewModelGetter { get; }
         public ControllerHandlerViewModel ControllerHandlerViewModelGetter { get; }
-        public ControlParameterHandlerViewModel ControlParamterHandlerViewModelGetter { get; }
+        public ControlParameterHandlerViewModel ControlParameterHandlerViewModelGetter { get; }
         public CameraStreamViewModel CameraStreamViewModelGetter { get; }
         public QuickSetupViewModel QuickSetupViewModelGetter { get; }
         public TelemetryViewModel TelemetryViewModelGetter { get; }
@@ -23,7 +23,7 @@ namespace UStallGUI
             SetupHandlerViewModelGetter = new SetupHandlerViewModel();
             AccessoryBoxViewModelGetter = new MechProAViewModel(SetupHandlerViewModelGetter.GetCANWrapper());
             ControllerHandlerViewModelGetter = new ControllerHandlerViewModel(SetupHandlerViewModelGetter.GetCANWrapper());
-            ControlParamterHandlerViewModelGetter = new ControlParameterHandlerViewModel(SetupHandlerViewModelGetter.GetCANWrapper());
+            ControlParameterHandlerViewModelGetter = new ControlParameterHandlerViewModel(SetupHandlerViewModelGetter.GetCANWrapper());
             CameraStreamViewModelGetter = new CameraStreamViewModel();
             QuickSetupViewModelGetter = new QuickSetupViewModel();
             TelemetryViewModelGetter = new TelemetryViewModel(SetupHandlerViewModelGetter.GetCANWrapper());

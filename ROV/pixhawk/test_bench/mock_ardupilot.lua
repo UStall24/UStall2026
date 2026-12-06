@@ -155,7 +155,7 @@ function MockCANDevice_mt:push_rx(id, data_bytes, is_ext, is_err, is_rtr)
     table.insert(self.rx_queue, f)
 end
 
-function MockCANDevice_mt:clear(self)
+function MockCANDevice_mt:clear()
     self.rx_queue = {}
     self.tx_queue = {}
 end
@@ -224,17 +224,11 @@ SRV_Channels = {
 arming = {
     _armed = false,
     arm_allowed = true,
-    arm_force_allowed = true,
     is_armed = function(self)
         return self._armed
     end,
     arm = function(self)
         if not self.arm_allowed then return false end
-        self._armed = true
-        return true
-    end,
-    arm_force = function(self)
-        if not self.arm_force_allowed then return false end
         self._armed = true
         return true
     end,
@@ -301,8 +295,8 @@ param = {
         RCMAP_LATERAL   = 6,
         RCMAP_THROTTLE  = 3,
         RCMAP_YAW       = 4,
-        RCMAP_PITCH     = 2,
-        RCMAP_ROLL      = 1,
+        RCMAP_PITCH     = 1,
+        RCMAP_ROLL      = 2,
         MOT_1_DIRECTION = 1,
         MOT_2_DIRECTION = 1,
         MOT_3_DIRECTION = 1,
@@ -384,7 +378,6 @@ function M.reset_state()
     SRV_Channels.fail_output = false
     arming._armed = false
     arming.arm_allowed = true
-    arming.arm_force_allowed = true
     vehicle._mode = 0
     vehicle.mode_change_allowed = true
     ahrs:set_state(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -9.81, true)

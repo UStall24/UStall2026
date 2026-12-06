@@ -111,7 +111,6 @@ namespace UStallGUI.ViewModel
             ConnectToPixhawk_Command?.RaiseCanExecuteChanged();
             ArmThrusters_Command?.RaiseCanExecuteChanged();
             DisarmThrusters_Command?.RaiseCanExecuteChanged();
-            QuickSetupViewModel.Instance?.NotifyActionBusyChanged();
         }
 
         private ConfigGUI currentConfig;
@@ -139,7 +138,6 @@ namespace UStallGUI.ViewModel
                 {
                     RaisePropertyChanged(nameof(IsArmed));
                     RaisePropertyChanged(nameof(ArmedStatusText));
-                    QuickSetupViewModel.Instance?.NotifyArmedStateChanged();
                 }
             }
         }
@@ -161,17 +159,9 @@ namespace UStallGUI.ViewModel
             }
         }
 
-        private static string FormatArduSubMode(byte arduSubMode) => arduSubMode switch
-        {
-            0 => "STABILIZE",
-            2 => "DEPTH_HOLD",
-            19 => "MANUAL",
-            _ => $"MODE {arduSubMode}",
-        };
-
         private void OnPixhawkTelemetryReceived(bool isArmed, byte arduSubMode)
         {
-            string modeText = FormatArduSubMode(arduSubMode);
+            string modeText = FlightModeExtensions.FormatArduSubMode(arduSubMode);
             bool modeChanged;
             bool armedChanged;
 
@@ -191,7 +181,6 @@ namespace UStallGUI.ViewModel
                 {
                     RaisePropertyChanged(nameof(IsArmed));
                     RaisePropertyChanged(nameof(ArmedStatusText));
-                    QuickSetupViewModel.Instance?.NotifyArmedStateChanged();
                 }
 
                 var dispatcher = Application.Current?.Dispatcher;
@@ -202,14 +191,6 @@ namespace UStallGUI.ViewModel
             }
         }
 
-        private static FlightMode? TryMapArduSubModeToFlightMode(byte arduSubMode) => arduSubMode switch
-        {
-            0 => FlightMode.Stabilize,
-            2 => FlightMode.DepthHold,
-            19 => FlightMode.Manual,
-            _ => null,
-        };
-
         private void SyncSelectedFlightModeSilently(FlightMode mode)
         {
             if (_selectedFlightMode == mode)
@@ -217,11 +198,9 @@ namespace UStallGUI.ViewModel
 
             _selectedFlightMode = mode;
             currentConfig.FlightMode = mode;
-            ControllerHandlerViewModel.CurrentFlightMode = mode;
             UpdateConfig();
             RaisePropertyChanged(nameof(SelectedFlightMode));
             RaisePropertyChanged(nameof(SelectedFlightModeIndex));
-            QuickSetupViewModel.Instance?.NotifyFlightModeChanged();
         }
 
         /// <summary>
@@ -368,10 +347,8 @@ namespace UStallGUI.ViewModel
                     return;
 
                 currentConfig.FlightMode = value;
-                ControllerHandlerViewModel.CurrentFlightMode = value;
                 UpdateConfig();
                 RaisePropertyChanged(nameof(SelectedFlightModeIndex));
-                QuickSetupViewModel.Instance?.NotifyFlightModeChanged();
 
                 string modeMessage = value switch
                 {
@@ -409,15 +386,16 @@ namespace UStallGUI.ViewModel
                     return;
 
                 currentConfig.MaxThrusterSpeedPercent = clamped;
-                ControllerHandlerViewModel.MaxThrusterSpeedPercent = clamped;
                 UpdateConfig();
-                QuickSetupViewModel.Instance?.NotifyMaxThrusterSpeedChanged();
                 _ = DebouncedSendSpeedLimitAsync(clamped);
             }
         }
 
         public void SyncSpeedLimitFromPixhawk(int percent)
         {
+            // Cancel any pending slider debounce so a stale drag cannot overwrite the freshly pulled value
+            _speedLimitDebounceCts?.Cancel();
+
             int clamped = Math.Clamp(percent, 0, 100);
             _lastSyncedSpeedLimitPercent = clamped;
             if (_maxThrusterSpeedPercent == clamped)
@@ -425,10 +403,8 @@ namespace UStallGUI.ViewModel
 
             _maxThrusterSpeedPercent = clamped;
             currentConfig.MaxThrusterSpeedPercent = clamped;
-            ControllerHandlerViewModel.MaxThrusterSpeedPercent = clamped;
             UpdateConfig();
             RaisePropertyChanged(nameof(MaxThrusterSpeedPercent));
-            QuickSetupViewModel.Instance?.NotifyMaxThrusterSpeedChanged();
         }
 
         private async Task DebouncedSendSpeedLimitAsync(int percent)
@@ -457,20 +433,32 @@ namespace UStallGUI.ViewModel
         public SetupHandlerViewModel()
         {
             Instance = this;
-            can = new UsbCANWrapper();
+            can = new UsbCANWrapper(autoConnect: false);
             can.TelemetryReceived += OnPixhawkTelemetryReceived;
-            ComPort = !string.IsNullOrEmpty(can.ComPort) ? can.ComPort : "Not Connected";
+            ComPort = "Not Connected";
+
+            // Probe/open the USB-CAN adapter in the background so WMI enumeration never blocks UI startup
+            _ = Task.Run(() =>
+            {
+                if (can.ConnectToCanAdapter())
+                {
+                    string port = !string.IsNullOrEmpty(can.ComPort) ? can.ComPort : "Not Connected";
+                    var dispatcher = Application.Current?.Dispatcher;
+                    if (dispatcher != null && !dispatcher.CheckAccess())
+                        dispatcher.BeginInvoke(() => ComPort = port);
+                    else
+                        ComPort = port;
+                }
+            });
 
             ConfigLoader.CurrentConfig ??= ConfigLoader.LoadConfigGUI();
             currentConfig = ConfigLoader.CurrentConfig;
             _selectedFlightMode = currentConfig.FlightMode;
-            ControllerHandlerViewModel.CurrentFlightMode = _selectedFlightMode;
             _maxThrusterSpeedPercent = Math.Clamp(currentConfig.MaxThrusterSpeedPercent, 0, 100);
-            ControllerHandlerViewModel.MaxThrusterSpeedPercent = _maxThrusterSpeedPercent;
 
             ArmThrusters_Command = new RelayCommand(() => _ = ArmThrustersAsync(), () => CanArm);
             DisarmThrusters_Command = new RelayCommand(() => _ = DisarmThrustersAsync(), () => CanDisarm);
-            ConnectToPixhawk_Command = new RelayCommand(() => _ = ConnectToControlUnitAsync(), () => CanConnect);
+            ConnectToPixhawk_Command = new RelayCommand(() => _ = ConnectToPixhawkAsync(), () => CanConnect);
             HealthCommand = new RelayCommand(() => _ = SendHealthMessageAsync());
 
             _allPidParams = new[]
@@ -487,19 +475,6 @@ namespace UStallGUI.ViewModel
 
             ReadParam_Command = new RelayCommand(() => _ = ReadParamFromPixhawkAsync(), () => ParamOp_Enabled);
             WriteParam_Command = new RelayCommand(() => _ = WriteParamToPixhawkAsync(), () => ParamOp_Enabled);
-        }
-
-        private Task<byte[]> SendAndWaitForResponseAsync(
-            ushort sendId,
-            ushort recvId,
-            byte[]? payload = null,
-            int timeoutMs = 400,
-            Func<byte[], bool>? predicate = null)
-        {
-            if (can == null || !can.IsOpen)
-                return Task.FromResult(Array.Empty<byte>());
-
-            return can.SendAndWaitForResponseAsync(sendId, recvId, payload, timeoutMs, predicate);
         }
 
         public async Task SendHealthMessageAsync()
@@ -545,7 +520,7 @@ namespace UStallGUI.ViewModel
             return can.IsOpen;
         }
 
-        public async Task ConnectToControlUnitAsync()
+        public async Task ConnectToPixhawkAsync()
         {
             if (_isConnecting || _isArming)
                 return;
@@ -592,15 +567,15 @@ namespace UStallGUI.ViewModel
                     {
                         byte? activeMode;
                         lock (_telemetryLock) activeMode = _activeArduSubMode;
-                        if (activeMode.HasValue && TryMapArduSubModeToFlightMode(activeMode.Value) is FlightMode mapped)
+                        if (activeMode.HasValue && FlightModeExtensions.TryFromArduSubMode(activeMode.Value) is FlightMode mapped)
                         {
                             SyncSelectedFlightModeSilently(mapped);
                         }
                     }
                     // Pull persisted motor config, axis gains, speed limit, and PIDs from Pixhawk
-                    if (App.Instance?.ControlParamterHandlerViewModelGetter != null)
+                    if (App.Instance?.ControlParameterHandlerViewModelGetter != null)
                     {
-                        await App.Instance.ControlParamterHandlerViewModelGetter.PullFromPixhawkAsync();
+                        await App.Instance.ControlParameterHandlerViewModelGetter.PullFromPixhawkAsync();
                     }
                     await PullPidsFromPixhawkAsync();
                     if (TelemetryViewModel.Instance != null)
@@ -643,7 +618,7 @@ namespace UStallGUI.ViewModel
             }
         }
 
-        public void DisconnectFromLCE()
+        public void DisconnectFromPixhawk()
         {
             TelemetryViewModel.Instance?.StopStreamImmediate();
 
@@ -664,7 +639,7 @@ namespace UStallGUI.ViewModel
             _lastSyncedSpeedLimitPercent = null;
             foreach (var pid in _allPidParams)
                 pid.ClearSynced();
-            App.Instance?.ControlParamterHandlerViewModelGetter?.ClearSyncedCache();
+            App.Instance?.ControlParameterHandlerViewModelGetter?.ClearSyncedCache();
             ComPort = "Disconnected";
         }
 
@@ -697,10 +672,10 @@ namespace UStallGUI.ViewModel
                     await SendSpeedLimitAsync(MaxThrusterSpeedPercent);
                 }
 
-                var modePayload = new byte[] { GetArduSubModeByte(SelectedFlightMode) };
-                var response = await SendAndWaitForResponseAsync(
+                var modePayload = new byte[] { SelectedFlightMode.ToArduSubMode() };
+                var response = await can.SendAndWaitForResponseAsync(
                     (ushort)SendAddressesControlUnit.ArmThrusters,
-                    (ushort)RecieveAddressesControlUnit.ArmThrusters,
+                    (ushort)ReceiveAddressesControlUnit.ArmThrusters,
                     modePayload,
                     500);
 
@@ -711,16 +686,16 @@ namespace UStallGUI.ViewModel
                     MainWindowViewModel.Instance.UpdateConnectionStatusLCE(LceConnectionStatus.Connected);
                     if (actualMode != modePayload[0])
                     {
-                        if (TryMapArduSubModeToFlightMode(actualMode) is FlightMode mapped)
+                        if (FlightModeExtensions.TryFromArduSubMode(actualMode) is FlightMode mapped)
                         {
                             SyncSelectedFlightModeSilently(mapped);
                         }
                         MainWindowViewModel.Instance.LogToControlBox(
-                            $"Thrusters ARMED in {FormatArduSubMode(actualMode)} (requested {FormatArduSubMode(modePayload[0])} was not accepted — check depth sensor / mode requirements).");
+                            $"Thrusters ARMED in {FlightModeExtensions.FormatArduSubMode(actualMode)} (requested {FlightModeExtensions.FormatArduSubMode(modePayload[0])} was not accepted — check depth sensor / mode requirements).");
                     }
                     else
                     {
-                        MainWindowViewModel.Instance.LogToControlBox($"Thrusters ARMED successfully ({FormatArduSubMode(actualMode)}).");
+                        MainWindowViewModel.Instance.LogToControlBox($"Thrusters ARMED successfully ({FlightModeExtensions.FormatArduSubMode(actualMode)}).");
                     }
                 }
                 else if (response.Length > 0 && response[0] == 0)
@@ -759,9 +734,9 @@ namespace UStallGUI.ViewModel
                     return;
                 }
 
-                var response = await SendAndWaitForResponseAsync(
+                var response = await can.SendAndWaitForResponseAsync(
                     (ushort)SendAddressesControlUnit.DisarmThrusters,
-                    (ushort)RecieveAddressesControlUnit.DisarmThrusters,
+                    (ushort)ReceiveAddressesControlUnit.DisarmThrusters,
                     null,
                     500);
 
@@ -790,27 +765,13 @@ namespace UStallGUI.ViewModel
 
         #region Flight Mode & Speed Limit Helpers
 
-        private static byte GetArduSubModeByte(FlightMode mode) => mode switch
-        {
-            FlightMode.Manual => 19,
-            FlightMode.DepthHold => 2,
-            _ => 0,
-        };
-
         private void SendFlightModeFrame(FlightMode mode)
         {
             if (can == null || !can.IsOpen)
                 return;
 
-            var cmd = mode switch
-            {
-                FlightMode.Manual => SendAddressesControlUnit.ApplyControllerValues_Manual,
-                FlightMode.DepthHold => SendAddressesControlUnit.ApplyControllerValues_DepthHold,
-                _ => SendAddressesControlUnit.ApplyControllerValues_Stabilize,
-            };
-
             // 0-byte frame switches flight mode without injecting a neutral-stick glitch
-            can.SendFrame((ushort)cmd, Array.Empty<byte>());
+            can.SendFrame((ushort)mode.ToDriveCanId(), Array.Empty<byte>());
         }
 
         public static int ComputeSpeedLimitPercent(float pwmMin, float pwmMax)
@@ -836,7 +797,9 @@ namespace UStallGUI.ViewModel
                 int clamped = Math.Clamp(percent, 0, 100);
                 int halfSpan = Math.Max(1, (int)Math.Round(400.0 * (clamped / 100.0)));
                 var minRes = await can.SetParamAsync("MOT_PWM_MIN", 1500 - halfSpan, saveToFlash: true, 400);
-                var maxRes = await can.SetParamAsync("MOT_PWM_MAX", 1500 + halfSpan, saveToFlash: true, 400);
+                var maxRes = minRes.Ok
+                    ? await can.SetParamAsync("MOT_PWM_MAX", 1500 + halfSpan, saveToFlash: true, 400)
+                    : default;
 
                 if (minRes.Ok && maxRes.Ok)
                 {
@@ -846,6 +809,17 @@ namespace UStallGUI.ViewModel
                 }
                 else
                 {
+                    // If MOT_PWM_MIN succeeded but MOT_PWM_MAX failed, re-sync MOT_PWM_MIN to match existing MOT_PWM_MAX
+                    if (minRes.Ok && !maxRes.Ok)
+                    {
+                        var existingMax = await can.GetParamAsync("MOT_PWM_MAX", 400);
+                        if (existingMax.Ok)
+                        {
+                            float symMin = Math.Clamp(3000f - existingMax.Value, 1100f, 1499f);
+                            await can.SetParamAsync("MOT_PWM_MIN", symMin, saveToFlash: true, 400);
+                        }
+                    }
+
                     string err = !minRes.Ok ? minRes.StatusMessage : maxRes.StatusMessage;
                     MainWindowViewModel.Instance?.LogToControlBox($"Failed to set Pixhawk speed limit: {err}.");
                 }
@@ -969,7 +943,7 @@ namespace UStallGUI.ViewModel
                     }
 
                     // Keep Thruster Config UI in sync if the user edited motor direction, ESC port, or axis gain params
-                    App.Instance?.ControlParamterHandlerViewModelGetter?.SyncParameterFromPixhawk(name, res.Value);
+                    App.Instance?.ControlParameterHandlerViewModelGetter?.SyncParameterFromPixhawk(name, res.Value);
                 }
                 else
                 {
