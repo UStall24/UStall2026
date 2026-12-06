@@ -273,7 +273,7 @@ class TestBench:
         resp = self.harness.pop_can_tx("dev1")
         self.assert_true(resp is not None, "Expected TX_INIT_THRUSTERS response")
         self.assert_equal(resp["id"], 61, "Response ID must be TX_INIT_THRUSTERS (61)")
-        self.assert_equal(resp["data"], [1], "Response payload must indicate success [1]")
+        self.assert_equal(resp["data"], [1, 0], "Response payload must indicate success + active mode [1, 0]")
 
     def test_05_driving_static_throttle_stabilize(self):
         # Arm first
@@ -741,6 +741,7 @@ class TestBench:
         resp = self.harness.pop_can_tx("dev1")
         self.assert_true(resp is not None and resp["id"] == 171 and resp["data"] == [0], "Expected motor test fail [0]")
         self.assert_equal(self.harness.is_armed(), False, "Must remain disarmed")
+        self.assert_equal(self.harness.get_rc_override(5), 0, "RC overrides must be released on failed motor test arm")
         self.assert_equal(self.harness.get_mode(), 2, "Must restore prior mode (ALT_HOLD) on arm failure")
 
         # Case B: SRV_Channels output throws after arming -> must disarm & restore prior mode
@@ -750,6 +751,7 @@ class TestBench:
         resp = self.harness.pop_can_tx("dev1")
         self.assert_true(resp is not None and resp["id"] == 171 and resp["data"] == [0], "Expected motor test output fail [0]")
         self.assert_equal(self.harness.is_armed(), False, "Must disarm when motor output fails")
+        self.assert_equal(self.harness.get_rc_override(5), 0, "RC overrides must be released when motor output fails")
         self.assert_equal(self.harness.get_mode(), 2, "Must restore prior mode (ALT_HOLD) on output failure")
 
     def test_29_empty_update_cycle_ignores_stale_buffer(self):
@@ -935,7 +937,7 @@ class TestBench:
         self.harness.push_can_rx("dev1", 60, [0])
         self.harness.step_update()
         resp = self.harness.pop_can_tx("dev1")
-        self.assert_true(resp is not None and resp["id"] == 61 and resp["data"] == [0], "Arm during motor test must return [0]")
+        self.assert_true(resp is not None and resp["id"] == 61 and resp["data"] == [0, 19], "Arm during motor test must return [0, 19]")
         self.assert_equal(self.harness.get_mode(), 19, "Mode must remain MANUAL (19) during active motor test")
 
         # Complete motor test -> must disarm cleanly and send ID 171 [1]
@@ -1071,6 +1073,60 @@ class TestBench:
         self.harness.step_update()
         self.assert_equal(self.harness.pop_can_tx("dev1"), None, "No IMU frames after disabling")
 
+    def test_39_safety_and_edge_case_fixes(self):
+        import math, struct
+
+        # 1. Arming reports actual active mode even when requested mode change is rejected (e.g. ALT_HOLD without baro)
+        self.harness.eval("vehicle._mode = 0; vehicle.mode_change_allowed = false")
+        self.harness.push_can_rx("dev1", 60, [2])  # Request ALT_HOLD (2)
+        self.harness.step_update()
+        resp = self.harness.pop_can_tx("dev1")
+        self.assert_equal(resp["id"], 61)
+        self.assert_equal(resp["data"], [1, 0], "Arm reply must report actual mode (0=STABILIZE), not rejected mode (2)")
+
+        # 2. Expanded armed guards block SERVO1_REVERSED, RCMAP_THROTTLE, FRAME_CONFIG, AHRS_ORIENTATION, CUST_ROT1_YAW
+        for idx, pname in enumerate(["SERVO1_REVERSED", "RCMAP_THROTTLE", "FRAME_CONFIG", "AHRS_ORIENTATION", "CUST_ROT1_YAW"], start=1):
+            _, st, _ = self.param_set(pname, 1, save=1, seq=idx)
+            self.assert_equal(st, 4, f"{pname} must return DISARM_REQUIRED (4) while armed")
+
+        # 3. Disarm and verify safe_arm respects arming:arm() without unconditional arm_force bypass
+        self.harness.push_can_rx("dev1", 70, [])
+        self.harness.step_update()
+        self.harness.clear_tx_queues()
+        self.harness.eval("vehicle.mode_change_allowed = true; arming.arm_allowed = false; arming.arm_force_allowed = true")
+        self.harness.push_can_rx("dev1", 60, [0])
+        self.harness.step_update()
+        resp_fail = self.harness.pop_can_tx("dev1")
+        self.assert_equal(resp_fail["data"], [0, 0], "Arm must fail when arming:arm() rejects (no arm_force bypass)")
+        self.assert_equal(self.harness.get_rc_override(5), 0, "RC overrides must be cleared on rejected arm")
+        self.harness.eval("arming.arm_allowed = true")
+
+        # 4. Speed-limit cache resets to 100% when MOT_PWM_MAX is set to 0 (ArduSub default)
+        self.param_set("MOT_PWM_MIN", 1300, save=1, seq=6)
+        self.param_set("MOT_PWM_MAX", 1700, save=1, seq=7)
+        self.param_set("MOT_PWM_MAX", 0, save=1, seq=8)
+        self.harness.push_can_rx("dev1", 170, [255, 128, 128, 128, 128, 128, 50])
+        self.harness.step_update()
+        self.assert_equal(self.harness.get_srv_output(0), 1900, "Speed limit must reset to 100% when MOT_PWM_MAX=0")
+        self.harness.advance_time(550)
+        self.harness.step_update()
+        self.harness.clear_tx_queues()
+
+        # 5. Yaw > 180 deg (e.g. 350 deg in [0, 360) convention) wraps to -10 deg instead of clamping int16
+        yaw_350_rad = math.radians(350.0)
+        self.harness.eval(f"ahrs:set_state(0.0, 0.0, {yaw_350_rad}, 0, 0, 0, 0, 0, -9.81, true)")
+        self.harness.push_can_rx("dev1", 180, [10, 1])
+        self.harness.step_update()
+        _ = self.harness.pop_can_tx("dev1")  # config ACK
+        f_att = self.harness.pop_can_tx("dev1")
+        _, _, y_cdeg = struct.unpack("<hhh", bytes(f_att["data"][0:6]))
+        self.assert_true(abs(y_cdeg / 100.0 - (-10.0)) <= 0.05, f"350 deg yaw must wrap to -10 deg, got {y_cdeg / 100.0}")
+
+        # 6. IMU stream auto-pauses after 15s of topside silence
+        self.harness.advance_time(15100)
+        self.harness.step_update()
+        self.assert_equal(self.harness.pop_can_tx("dev1"), None, "IMU stream must pause after 15s of topside silence")
+
     def run_all(self):
         print("=" * 70)
         print("  UStall ROV 2026 - Pixhawk 4 / ArduSub CAN Bridge Test Bench")
@@ -1110,6 +1166,7 @@ class TestBench:
             ("Test 36: Arm Rejected During Active Bench Motor Test", self.test_36_arm_rejected_during_active_motor_test),
             ("Test 37: Unified Generic Parameter Protocol & Validation (ID 120 -> 121)", self.test_37_generic_param_protocol_and_validation),
             ("Test 38: AHRS IMU Telemetry Streaming (ID 180 -> 181..184)", self.test_38_ahrs_imu_telemetry_streaming),
+            ("Test 39: Safety & Edge-Case Guards (Mode Reply, Param Guards, Yaw Wrap, IMU Timeout)", self.test_39_safety_and_edge_case_fixes),
         ]
 
         for name, fn in tests:

@@ -1,0 +1,70 @@
+# UStall ROV 2026 - Board-Independent Pixhawk 4 / ArduSub Overlay Parameters
+# Apply this file on top of a freshly calibrated Pixhawk 4 (avoids overwriting
+# board-specific INS_ACCOFFS_*, INS_GYROFFS_*, COMPASS_OFS_*, and STAT_* values).
+#
+# Stack: ArduPilot Sub 4.7.2+ (custom SUB_FRAME_CUSTOM firmware)
+# Format: QGroundControl .params (Vehicle-Id Component-Id Name Value Type)
+
+# Frame & Motor Configuration (6-thruster delta + horizontal layout)
+1	1	FRAME_CONFIG	7	2
+1	1	MOT_1_DIRECTION	1	2
+1	1	MOT_2_DIRECTION	1	2
+1	1	MOT_3_DIRECTION	-1	2
+1	1	MOT_4_DIRECTION	1	2
+1	1	MOT_5_DIRECTION	1	2
+1	1	MOT_6_DIRECTION	-1	2
+1	1	MOT_PWM_MIN	1100	4
+1	1	MOT_PWM_MAX	1900	4
+1	1	MOT_SAFE_DISARM	0	2
+1	1	SERVO1_FUNCTION	33	4
+1	1	SERVO2_FUNCTION	34	4
+1	1	SERVO3_FUNCTION	35	4
+1	1	SERVO4_FUNCTION	36	4
+1	1	SERVO5_FUNCTION	37	4
+1	1	SERVO6_FUNCTION	38	4
+
+# Lua Scripting & Dual CAN Bus (125 kbps)
+1	1	SCR_ENABLE	1	2
+1	1	SCR_HEAP_SIZE	102400	6
+1	1	CAN_P1_DRIVER	1	2
+1	1	CAN_D1_PROTOCOL	10	2
+1	1	CAN_P1_BITRATE	125000	6
+1	1	CAN_P2_DRIVER	2	2
+1	1	CAN_D2_PROTOCOL	12	2
+1	1	CAN_P2_BITRATE	125000	6
+
+# Safety, Arming & CAN-Only Failsafe Configuration
+1	1	ARMING_SKIPCHK	1048062	6
+1	1	BRD_SAFETY_DEFLT	0	2
+1	1	FLTMODE_CH	0	2
+1	1	FS_THR_ENABLE	0	2
+1	1	FS_GCS_ENABLE	0	2
+1	1	FS_PILOT_INPUT	0	2
+
+# RC Overrides, Mapping & Tight Deadbands (bridge already applies center deadband)
+1	1	RC_OPTIONS	0	6
+1	1	RC_OVERRIDE_TIME	3.000000000000000000	9
+1	1	RCMAP_PITCH	1	2
+1	1	RCMAP_ROLL	2	2
+1	1	RCMAP_THROTTLE	3	2
+1	1	RCMAP_YAW	4	2
+1	1	RCMAP_FORWARD	5	2
+1	1	RCMAP_LATERAL	6	2
+1	1	RC1_DZ	10	4
+1	1	RC2_DZ	10	4
+1	1	RC3_DZ	10	4
+1	1	RC4_DZ	10	4
+1	1	RC5_DZ	10	4
+1	1	RC6_DZ	10	4
+
+# Board Orientation (Yaw 180 deg for FWD=M6; CUST_ROT_ENABLE=1 enables 120 deg FWD rotation)
+1	1	AHRS_ORIENTATION	4	2
+1	1	CUST_ROT_ENABLE	1	2
+
+# External Depth Sensor (Bar30 / MS5837 on I2C1) & Indoor Tank EKF (no compass)
+1	1	BARO_PROBE_EXT	768	6
+1	1	BARO_EXT_BUS	1	2
+1	1	COMPASS_USE	0	2
+1	1	EK3_SRC1_POSZ	1	2
+1	1	EK3_SRC1_YAW	0	2
+1	1	INS_GYR_CAL	1	2

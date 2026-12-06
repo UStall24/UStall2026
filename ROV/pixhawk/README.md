@@ -22,7 +22,7 @@ This directory contains the translation layer, test bench, and configuration doc
 |   (CAN_P2_DRIVER=2, CAN_D2_PROTOCOL=12, CAN_P2_BITRATE=125k) |
 |   |                                                          |
 |   v                                                          |
-| Lua Script: /APM/scripts/can_bridge.lua (v1.7)               |
+| Lua Script: /APM/scripts/can_bridge.lua (v1.8)               |
 |   - Auto-detects active CAN port (CAN 1 or CAN 2)            |
 |   - Zero-allocation high-frequency CAN parsing (100 Hz)      |
 |   - Auto-detects ArduSub RCMAP parameters dynamically        |
@@ -75,11 +75,16 @@ Set the following parameters using **QGroundControl** or **Mission Planner**:
 * `RCMAP_LATERAL` = `6` (Sway input)
 * `RCMAP_THROTTLE` = `3` (Heave input)
 * `RCMAP_YAW` = `4` (Yaw input)
+* `RCMAP_PITCH` = `1`, `RCMAP_ROLL` = `2` (ArduSub defaults; `can_bridge.lua` auto-detects all 6 `RCMAP_*` channels)
+* `RC1_DZ`..`RC6_DZ` = `10` (Tight deadband since `can_bridge.lua` already applies a center deadband; keeps low-gain control and auto-surface heave responsive)
 
 ### Board Orientation & External Depth Sensor (Bar30 / MS5837 on I2C Port)
-* `AHRS_ORIENTATION` = `4` (`ROTATION_YAW_180` — Pixhawk 4 mounting arrow points to the rear of the ROV)
+* `AHRS_ORIENTATION` = `4` (`ROTATION_YAW_180` — Pixhawk 4 mounting arrow points to the rear of the ROV when `FWD = M6`; automatically switched to `100` / `CUST_ROT1_YAW = ±60°` when rotating the forward reference to `M2` or `M4`)
+* `CUST_ROT_ENABLE` = `1` (Enables `CUST_ROT1_*` parameters so 120° forward-reference rotation stays aligned with `STABILIZE` and `DEPTH_HOLD`)
 * `BARO_PROBE_EXT` = `768` (Bitmask `256 | 512` enabling MS5837 + MS5803 external I2C pressure sensors for Bar30)
 * `BARO_EXT_BUS` = `1` (I2C bus number corresponding to external I2C port on Pixhawk 4)
+
+> **Spare Pixhawk 4 Boards:** Use [`firmware/ustall_overlay.params`](firmware/ustall_overlay.params) instead of `firmware/default.params` when configuring a freshly calibrated spare Pixhawk 4 so you do not overwrite its board-specific IMU/compass calibration offsets.
 
 ---
 
@@ -153,7 +158,7 @@ Place `can_bridge.lua` on the Pixhawk's micro-SD card at:
 
 Reboot the Pixhawk. Monitor the GCS (QGroundControl / Mission Planner) message window for:
 ```
-ROV CAN bridge v1.7 loaded
+ROV CAN bridge v1.8 loaded
 CAN bridge: driver ready on CAN1 (buffer 25)
 ```
 
@@ -168,7 +173,7 @@ All communication uses **11-bit standard CAN frames** at **125 kbps** between th
 | **Health Ping (GUI Probe)** | `40` | `41` | Empty (`0 B`) or `[1]` | `[1, armed, mode]` | Manual connection probe initiated by GUI; returns live armed state (`0`/`1`) and active ArduSub mode (`0`/`2`/`19`). |
 | **Health Ping (ROV Heartbeat)** | `40` (ACK) | `41` (Ping) | `[2]` | `[2, armed, mode]` | Sent by Pixhawk every `2 s` while armed with live armed/mode telemetry; GUI auto-replies `40` with `[2]`. After 2 missed pings, ROV auto-surfaces (`1550 µs` gentle heave in `STABILIZE`, capped by global speed limit). |
 | **Init Connection** | `50` | `51` | Empty (`0 B`) | `[1]` | Initial topside handshake (leaves vehicle disarmed). |
-| **Arm Thrusters** | `60` | `61` | Empty (`0 B`) or `1 B`: `[mode]` | `[1]` = OK, `[0]` = Fail | Neutralizes RC channels, sets requested mode (`0`/`2`/`19`, or `STABILIZE` if empty & in `MANUAL`), and arms (`arm()` / `arm_force()`). |
+| **Arm Thrusters** | `60` | `61` | Empty (`0 B`) or `1 B`: `[mode]` | `[1, mode]` = OK, `[0, mode]` = Fail | Neutralizes RC channels, sets requested mode (`0`/`2`/`19`, or `STABILIZE` if empty & in `MANUAL`), arms via `arming:arm()` (respects `ARMING_SKIPCHK`), and reports the actual active mode. |
 | **Disarm Thrusters** | `70` | `71` | Empty (`0 B`) | `[1]` = OK, `[0]` = Fail | Disarms vehicle and releases all RC overrides (`0 µs`). |
 | **Reset Watchdog** | `80` | `81` | Empty (`0 B`) | `[1]` | Clears pilot timeout watchdog flag and resets timer. |
 | **Drive (Manual)** | `90` | — | `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `MANUAL` (mode `19`) for direct open-loop control and updates RC overrides. |
@@ -230,7 +235,7 @@ lua ROV/pixhawk/test_bench/test_can_bridge.lua
 
 ### Test Bench Files:
 * `test_bench/mock_ardupilot.lua`: Comprehensive mock of all ArduSub Lua runtime globals (`CAN`, `CANFrame`, `rc`, `SRV_Channels`, `arming`, `vehicle`, `ahrs`, `gcs`, `millis`, `param`).
-* `test_bench/run_test_bench.py`: Automated Python runner executing 34 end-to-end unit and stress tests.
+* `test_bench/run_test_bench.py`: Automated Python runner executing 35 end-to-end unit and stress tests.
 * `test_bench/test_can_bridge.lua`: Standalone pure-Lua test runner (for SITL or local Lua CLI).
 
 ### Verified Test Cases:
@@ -268,3 +273,4 @@ lua ROV/pixhawk/test_bench/test_can_bridge.lua
 32. **Arm Guard During Bench Motor Test:** Verifies `ID 60` (Arm) is cleanly rejected while a direct bench motor test is active so test isolation and post-test disarm restoration remain intact.
 33. **Unified Generic Parameter Protocol & Validation (`ID 120 -> 121`):** Verifies chunked IEEE 754 float32 Get/Set round-trips for arbitrary 1–16 char ArduSub parameters (including RAM-only vs Flash save, live PID tuning while armed, and rejection of unknown names, `NaN`, or incomplete chunk transfers).
 34. **AHRS IMU Telemetry Streaming (ID 180 -> 181..184):** Verifies default-off config Get/Set, rate clamping (`0..25 Hz`), channel mask filtering, `int16` little-endian encoding of signed AHRS Attitude/Gyro/Accel values + health bit, rate throttling, and clean disable.
+35. **Safety & Edge-Case Guards:** Verifies actual active mode reporting on `ID 61`, expanded armed parameter write guards (`SERVO*_REVERSED`, `RCMAP_*`, `FRAME_CONFIG`, `AHRS_ORIENTATION`, `CUST_ROT*`), `arming:arm()` check enforcement, speed-limit cache reset on `MOT_PWM_MAX=0`, `[-180°, 180°]` yaw wrapping, and 15 s IMU idle auto-pause.

@@ -482,6 +482,13 @@ namespace UStallGUI.ViewModel
                     }
                 }
 
+                bool orientationChanged = false;
+                bool customRotRebootNeeded = false;
+                if (!disarmRequired && motorOk)
+                {
+                    (orientationChanged, customRotRebootNeeded) = await SyncBoardOrientationForForwardRefAsync();
+                }
+
                 if (disarmRequired)
                 {
                     // Sync UI back to actual Pixhawk motor config when rejected while armed
@@ -499,7 +506,19 @@ namespace UStallGUI.ViewModel
                 }
 
                 if (motorOk && gainOk)
+                {
                     MainWindowViewModel.Instance.LogToControlBox("Applied thruster directions, ESC ports, and axis gains to Pixhawk (saved to params).");
+                    if (customRotRebootNeeded)
+                    {
+                        MainWindowViewModel.Instance.LogToControlBox(
+                            "CUST_ROT_ENABLE was enabled on Pixhawk. Reboot Pixhawk and click 'Apply to Pixhawk' once more so STABILIZE/DEPTH_HOLD uses the rotated IMU orientation.");
+                    }
+                    else if (orientationChanged)
+                    {
+                        MainWindowViewModel.Instance.LogToControlBox(
+                            $"Updated Pixhawk AHRS board orientation for FWD = {ForwardReferenceOptions[_selectedForwardReferenceIndex]}. Reboot Pixhawk before using STABILIZE/DEPTH_HOLD.");
+                    }
+                }
                 else if (disarmRequired && gainOk)
                     MainWindowViewModel.Instance.LogToControlBox("Axis gains saved, but Pixhawk rejected motor direction/port changes (disarm thrusters first).");
                 else
@@ -513,6 +532,45 @@ namespace UStallGUI.ViewModel
             {
                 ConfigSync_Enabled = true;
             }
+        }
+
+        /// <summary>
+        /// Aligns Pixhawk AHRS_ORIENTATION (and CUST_ROT1_* for 120° rotations) with the selected
+        /// forward reference so STABILIZE and DEPTH_HOLD stay aligned with the remapped thrusters.
+        /// Default FWD=M6 uses ROTATION_YAW_180 (4); FWD=M2 uses custom yaw -60°; FWD=M4 uses custom yaw +60°.
+        /// </summary>
+        private async Task<(bool orientationChanged, bool customRotRebootNeeded)> SyncBoardOrientationForForwardRefAsync()
+        {
+            var curOrientRes = await can.GetParamAsync("AHRS_ORIENTATION", 400);
+            int curOrient = curOrientRes.Ok ? (int)Math.Round(curOrientRes.Value) : -1;
+
+            if (_selectedForwardReferenceIndex == 0)
+            {
+                if (curOrient == 4)
+                    return (false, false);
+
+                var res = await can.SetParamAsync("AHRS_ORIENTATION", 4f, saveToFlash: true, 400);
+                return (res.Ok, false);
+            }
+
+            float targetYawDeg = _selectedForwardReferenceIndex == 1 ? -60f : 60f;
+            var enableRes = await can.SetParamAsync("CUST_ROT_ENABLE", 1f, saveToFlash: true, 400);
+            if (!enableRes.Ok)
+                return (false, false);
+
+            var curYawRes = await can.GetParamAsync("CUST_ROT1_YAW", 400);
+            if (!curYawRes.Ok)
+            {
+                // ArduPilot only registers CUST_ROT1_* parameters after rebooting with CUST_ROT_ENABLE=1
+                return (false, curYawRes.Status == PixhawkParamStatus.NotFound);
+            }
+
+            bool yawChanged = Math.Abs(curYawRes.Value - targetYawDeg) > 0.1f;
+            await can.SetParamAsync("CUST_ROT1_ROLL", 0f, saveToFlash: true, 400);
+            await can.SetParamAsync("CUST_ROT1_PITCH", 0f, saveToFlash: true, 400);
+            var yawRes = await can.SetParamAsync("CUST_ROT1_YAW", targetYawDeg, saveToFlash: true, 400);
+            var orientRes = await can.SetParamAsync("AHRS_ORIENTATION", 100f, saveToFlash: true, 400); // ROTATION_CUSTOM_1
+            return (yawRes.Ok && orientRes.Ok && (yawChanged || curOrient != 100), false);
         }
 
         public void SyncParameterFromPixhawk(string name, float value)

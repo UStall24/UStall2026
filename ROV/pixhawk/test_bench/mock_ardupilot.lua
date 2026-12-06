@@ -342,6 +342,10 @@ param = {
         MOT_SAFE_DISARM  = 0,
         BARO_PROBE_EXT   = 768,
         AHRS_ORIENTATION = 4,
+        FRAME_CONFIG     = 7,
+        CUST_ROT_ENABLE  = 1,
+        CUST_ROT1_YAW    = 0,
+        SERVO1_REVERSED  = 0,
     },
     last_write_saved = nil,
     get = function(self, name)
@@ -408,6 +412,10 @@ function M.reset_state()
     param.params["MOT_SAFE_DISARM"]  = 0
     param.params["BARO_PROBE_EXT"]   = 768
     param.params["AHRS_ORIENTATION"] = 4
+    param.params["FRAME_CONFIG"]     = 7
+    param.params["CUST_ROT_ENABLE"]  = 1
+    param.params["CUST_ROT1_YAW"]    = 0
+    param.params["SERVO1_REVERSED"]  = 0
     param.last_write_saved = nil
     for _, ch in pairs(rc.channels) do
         ch.override_pwm = 0

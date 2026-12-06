@@ -36,7 +36,7 @@
 -- ==============================================================================
 
 local SCRIPT_NAME    = "ROV CAN bridge"
-local SCRIPT_VERSION = "1.7"
+local SCRIPT_VERSION = "1.8"
 
 -- CAN Driver handles (lazy initialized in update loop to prevent boot race conditions)
 local can_dev1       = nil
@@ -98,6 +98,7 @@ local C = {
     IMU_MASK_ACCEL         = 4,
     IMU_MASK_ALL           = 7,
     IMU_MAX_RATE_HZ        = 25,
+    IMU_IDLE_TIMEOUT_MS    = 15000,
     RAD_TO_DEG             = 57.29577951308232,
 
     -- Timing & Safety Limits
@@ -228,6 +229,7 @@ local rx_data = {0, 0, 0, 0, 0, 0, 0, 0}
 -- Pre-allocated static response buffers (zero heap allocations during TX)
 local tx_ack_payload  = {}
 local tx_resp_single  = {0}
+local tx_arm_resp     = {0, 0}    -- [ok (0/1), actual_mode]
 local tx_health_status= {0, 0, 0} -- [marker (1=probe/2=ping), armed (0/1), mode]
 local axis_gains      = {100, 100, 100, 100, 100, 100} -- [FB, LR, UD, Yaw, Pitch, Roll] in %
 
@@ -303,12 +305,29 @@ local function init_speed_limit()
             else
                 max_speed_percent = math.max(0, math.min(100, math.floor(((pwm_max - 1500) / 400.0) * 100.0 + 0.5)))
             end
+        else
+            max_speed_percent = 100
         end
     end
 end
 
--- Refresh cached motor_channels[] from SERVO1..6_FUNCTION parameters (k_motor1=33 .. k_motor6=38)
+-- Refresh cached motor_channels[] from live SRV_Channels and SERVO1..6_FUNCTION parameters (k_motor1=33 .. k_motor6=38)
 local function refresh_motor_channels_from_params()
+    if SRV_Channels and SRV_Channels.find_channel then
+        for i = 0, 5 do
+            local found = SRV_Channels:find_channel(33 + i)
+            if found then
+                motor_channels[i + 1] = found
+                motor_channels_initialized = true
+            else
+                motor_channels[i + 1] = i
+            end
+        end
+    else
+        for i = 0, 5 do
+            motor_channels[i + 1] = i
+        end
+    end
     if param and param.get then
         for port = 1, 6 do
             local fn = param:get("SERVO" .. tostring(port) .. "_FUNCTION")
@@ -321,6 +340,7 @@ local function refresh_motor_channels_from_params()
 end
 
 local last_ctrl_ms              = now_ms()
+local last_rx_ms                = now_ms()
 local watchdog_tripped          = true
 local watchdog_warned           = false
 local last_heartbeat_tx_ms      = 0
@@ -383,6 +403,13 @@ local function send_u8(id, val)
     return send_can(id, tx_resp_single)
 end
 
+-- Transmit 2-byte arm response on TX_INIT_THRUSTERS (61): [ok (0/1), actual_mode]
+local function send_arm_resp(ok_flag)
+    tx_arm_resp[1] = ok_flag and 1 or 0
+    tx_arm_resp[2] = math.floor(vehicle:get_mode() or 0)
+    return send_can(C.TX_INIT_THRUSTERS, tx_arm_resp)
+end
+
 -- Transmit 3-byte health/telemetry frame on TX_HEALTH (41): [marker, armed (0/1), mode]
 local function send_health_status(marker)
     tx_health_status[1] = marker
@@ -402,11 +429,7 @@ end
 
 local function safe_arm()
     local ok, armed = pcall(arming.arm, arming)
-    if ok and armed then
-        return true
-    end
-    local fok, forced = pcall(arming.arm_force, arming)
-    return fok and forced
+    return ok and armed == true
 end
 
 -- Reset armed-session heartbeat & watchdog timers
@@ -449,6 +472,7 @@ end
 
 -- Record valid communication from topside PC and cancel auto-surface if active
 local function on_topside_activity()
+    last_rx_ms = now_ms()
     heartbeat_awaiting = false
     missed_heartbeats = 0
     if auto_surface_active then
@@ -570,7 +594,7 @@ local function handle_motor_test(data)
         return
     end
 
-    init_motor_channels()
+    refresh_motor_channels_from_params()
     was_armed_before_test = arming:is_armed()
     saved_mode_before_test = vehicle:get_mode() or 0
 
@@ -586,6 +610,9 @@ local function handle_motor_test(data)
     end
 
     if not arming:is_armed() then
+        if not was_armed_before_test then
+            clear_control_overrides()
+        end
         safe_set_mode(saved_mode_before_test)
         gcs:send_text(3, "CAN bridge: motor test arm failed")
         send_u8(C.TX_TEST_MOTOR, 0)
@@ -601,6 +628,9 @@ local function handle_motor_test(data)
         neutralize_motor_outputs()
         if not was_armed_before_test then
             safe_disarm()
+            if not arming:is_armed() then
+                clear_control_overrides()
+            end
         end
         safe_set_mode(saved_mode_before_test)
         gcs:send_text(3, "CAN bridge: motor test output failed")
@@ -732,8 +762,16 @@ function param_io.handle(data, dlc)
         return
     end
 
-    -- SET (7 bytes): armed guard on motor direction & servo function outputs
-    if arming:is_armed() and (name:match("^MOT_%d+_DIRECTION$") or name:match("^SERVO%d+_FUNCTION$")) then
+    -- SET (7 bytes): armed guard on motor direction, servo outputs, RC map, frame & board orientation
+    if arming:is_armed() and (
+        name:match("^MOT_%d+_DIRECTION$") or
+        name:match("^SERVO%d+_FUNCTION$") or
+        name:match("^SERVO%d+_REVERSED$") or
+        name:match("^RCMAP_") or
+        name == "FRAME_CONFIG" or
+        name == "AHRS_ORIENTATION" or
+        name:match("^CUST_ROT")
+    ) then
         gcs:send_text(4, "CAN bridge: disarm before changing " .. name)
         param_io.send_reply(seq, C.PARAM_DISARM_REQUIRED, cur)
         return
@@ -801,6 +839,9 @@ function imu.send_telemetry()
         local roll_deg  = imu.read_angle_deg(ahrs.get_roll_rad, ahrs.get_roll)
         local pitch_deg = imu.read_angle_deg(ahrs.get_pitch_rad, ahrs.get_pitch)
         local yaw_deg   = imu.read_angle_deg(ahrs.get_yaw_rad, ahrs.get_yaw)
+        -- Wrap yaw into [-180, 180] so deg*100 never clamps int16 even if AHRS reports [0, 360)
+        while yaw_deg > 180.0 do yaw_deg = yaw_deg - 360.0 end
+        while yaw_deg < -180.0 do yaw_deg = yaw_deg + 360.0 end
         local ok_h, healthy = false, false
         if ahrs.healthy then
             ok_h, healthy = pcall(ahrs.healthy, ahrs)
@@ -898,7 +939,7 @@ local function handle_frame(frame, dev)
         on_topside_activity()
         if motor_test_active then
             gcs:send_text(4, "CAN bridge: cannot arm while motor test active")
-            send_u8(C.TX_INIT_THRUSTERS, 0)
+            send_arm_resp(false)
             return
         end
         neutralize_controls()
@@ -923,9 +964,10 @@ local function handle_frame(frame, dev)
             was_armed = true
             gcs:send_text(6, "CAN bridge: armed in mode " .. tostring(vehicle:get_mode()))
         else
+            clear_control_overrides()
             gcs:send_text(3, "CAN bridge: arming rejected (check ARMING_SKIPCHK & safety)")
         end
-        send_u8(C.TX_INIT_THRUSTERS, armed and 1 or 0)
+        send_arm_resp(armed)
 
     -- 4. Disarm Thrusters
     elseif rx_id == C.RX_DEINIT_THRUST then
@@ -996,7 +1038,7 @@ local function handle_frame(frame, dev)
             send_u8(C.TX_TEST_MOTOR, 0)
         end
 
-    -- 12. Update Cycle Time
+    -- 9. Update Cycle Time
     elseif rx_id == C.RX_UPDATE_CYCLE then
         on_topside_activity()
         if dlc >= 1 then
@@ -1007,7 +1049,7 @@ local function handle_frame(frame, dev)
         end
         send_u8(C.TX_UPDATE_CYCLE, cycle_time_ms)
 
-    -- 13. Get/Set AHRS IMU Telemetry Stream Config (ID 180 -> 181)
+    -- 10. Get/Set AHRS IMU Telemetry Stream Config (ID 180 -> 181)
     elseif rx_id == C.RX_IMU_CONFIG then
         imu.handle_config(rx_data, dlc)
     end
@@ -1062,9 +1104,10 @@ local function update_body()
     drain_device(can_dev2)
 
     -- Periodic AHRS IMU Telemetry Stream (Attitude, Gyro, Accel)
-    -- Only active when enabled by topside via RX_IMU_CONFIG (180), and paused during bench motor tests
-    if imu.interval_ms > 0 and imu.mask > 0 and active_can_dev and not motor_test_active then
-        if elapsed_ms(imu.last_tx_ms) >= imu.interval_ms then
+    -- Only active when enabled by topside via RX_IMU_CONFIG (180), paused during bench motor tests,
+    -- auto-surface failsafe, or if topside has been silent beyond IMU_IDLE_TIMEOUT_MS
+    if imu.interval_ms > 0 and imu.mask > 0 and active_can_dev and not motor_test_active and not auto_surface_active then
+        if elapsed_ms(last_rx_ms) < C.IMU_IDLE_TIMEOUT_MS and elapsed_ms(imu.last_tx_ms) >= imu.interval_ms then
             imu.last_tx_ms = now_ms()
             imu.send_telemetry()
         end
@@ -1114,8 +1157,12 @@ local function update_body()
                     heartbeat_awaiting = false
                     neutralize_controls()
                     safe_disarm()
-                    clear_control_overrides()
-                    was_armed = false
+                    if not arming:is_armed() then
+                        clear_control_overrides()
+                        was_armed = false
+                    else
+                        neutralize_controls()
+                    end
                     watchdog_tripped = true
                     gcs:send_text(4, "CAN failsafe: auto-surface max duration reached, disarmed")
                 else

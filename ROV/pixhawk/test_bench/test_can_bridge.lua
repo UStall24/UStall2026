@@ -77,7 +77,9 @@ run_case("Init Thrusters Arming (ID 60 -> 61, Mode 0)", function()
     assert_eq(vehicle:get_mode(), 0, "Mode should be 0 (STABILIZE)")
     local f = table.remove(CAN.dev1.tx_queue, 1)
     assert_eq(f:id_signed(), 61)
+    assert_eq(f:dlc(), 2)
     assert_eq(f:data(0), 1)
+    assert_eq(f:data(1), 0)
 end)
 
 run_case("Pilot Drive Static Throttle (ID 100 -> RC Overrides)", function()
@@ -487,6 +489,38 @@ run_case("AHRS IMU Telemetry Streaming (ID 180 -> 181..184)", function()
     mock.advance_time(500)
     update()
     assert_eq(#CAN.dev1.tx_queue, 0, "No IMU frames after disable")
+end)
+
+run_case("Safety Guards, Actual Arm Mode, Yaw Wrap & IMU Idle Pause", function()
+    -- Actual mode reported on ID 61 when mode change is rejected
+    vehicle._mode = 0
+    vehicle.mode_change_allowed = false
+    CAN.dev1:push_rx(60, {2})
+    update()
+    local fa = table.remove(CAN.dev1.tx_queue, 1)
+    assert_true(fa ~= nil and fa:id_signed() == 61 and fa:data(0) == 1 and fa:data(1) == 0, "Actual mode 0 reported")
+
+    -- Expanded armed guards reject SERVO1_REVERSED & AHRS_ORIENTATION
+    local _, st_rev = param_set("SERVO1_REVERSED", 1, 1, 1)
+    local _, st_ori = param_set("AHRS_ORIENTATION", 0, 1, 2)
+    assert_eq(st_rev, 4, "SERVO1_REVERSED blocked while armed")
+    assert_eq(st_ori, 4, "AHRS_ORIENTATION blocked while armed")
+
+    -- Yaw 350 deg wraps to -10 deg and IMU stream pauses after 15s silence
+    CAN.dev1:push_rx(70, {})
+    update()
+    CAN.dev1.tx_queue = {}
+    ahrs:set_state(0.0, 0.0, math.rad(350.0), 0, 0, 0, 0, 0, -9.81, true)
+    CAN.dev1:push_rx(180, {10, 1})
+    update()
+    table.remove(CAN.dev1.tx_queue, 1) -- config ACK
+    local fatt = table.remove(CAN.dev1.tx_queue, 1)
+    local _, _, y = string.unpack("<hhh", string.char(fatt:data(0), fatt:data(1), fatt:data(2), fatt:data(3), fatt:data(4), fatt:data(5)))
+    assert_true(math.abs(y / 100.0 - (-10.0)) <= 0.05, "350 deg yaw wrapped to -10 deg")
+
+    mock.advance_time(15100)
+    update()
+    assert_eq(#CAN.dev1.tx_queue, 0, "IMU stream paused after 15s silence")
 end)
 
 print(string.rep("=", 72))

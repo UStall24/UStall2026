@@ -354,6 +354,8 @@ namespace UStallGUI.ViewModel
         }
 
         private int _maxThrusterSpeedPercent = 100;
+        private int? _lastSyncedSpeedLimitPercent;
+        private readonly SemaphoreSlim _speedLimitLock = new(1, 1);
         private CancellationTokenSource _speedLimitDebounceCts;
 
         public int MaxThrusterSpeedPercent
@@ -376,6 +378,7 @@ namespace UStallGUI.ViewModel
         public void SyncSpeedLimitFromPixhawk(int percent)
         {
             int clamped = Math.Clamp(percent, 0, 100);
+            _lastSyncedSpeedLimitPercent = clamped;
             if (_maxThrusterSpeedPercent == clamped)
                 return;
 
@@ -600,6 +603,8 @@ namespace UStallGUI.ViewModel
 
         public void DisconnectFromLCE()
         {
+            TelemetryViewModel.Instance?.StopStreamImmediate();
+
             if (can != null && can.IsOpen)
             {
                 bool closingSuccessful = can.Close();
@@ -614,6 +619,7 @@ namespace UStallGUI.ViewModel
 
             // Keep the shared UsbCANWrapper instance intact so other ViewModels don't hold stale references
             IsArmed = false;
+            _lastSyncedSpeedLimitPercent = null;
             ComPort = "Disconnected";
         }
 
@@ -653,7 +659,10 @@ namespace UStallGUI.ViewModel
                     return;
                 }
 
-                await SendSpeedLimitAsync(MaxThrusterSpeedPercent);
+                if (_lastSyncedSpeedLimitPercent != MaxThrusterSpeedPercent)
+                {
+                    await SendSpeedLimitAsync(MaxThrusterSpeedPercent);
+                }
 
                 var modePayload = new byte[] { GetArduSubModeByte(SelectedFlightMode) };
                 var response = await SendAndWaitForResponseAsync(
@@ -664,9 +673,10 @@ namespace UStallGUI.ViewModel
 
                 if (response.Length > 0 && response[0] == 1)
                 {
-                    OnPixhawkTelemetryReceived(true, modePayload[0]);
+                    byte actualMode = response.Length >= 2 ? response[1] : modePayload[0];
+                    OnPixhawkTelemetryReceived(true, actualMode);
                     MainWindowViewModel.Instance.UpdateConnectionStatusLCE(LceConnectionStatus.Connected);
-                    MainWindowViewModel.Instance.LogToControlBox("Thrusters ARMED successfully.");
+                    MainWindowViewModel.Instance.LogToControlBox($"Thrusters ARMED successfully ({FormatArduSubMode(actualMode)}).");
                 }
                 else if (response.Length > 0 && response[0] == 0)
                 {
@@ -845,20 +855,32 @@ namespace UStallGUI.ViewModel
             if (can == null || !can.IsOpen)
                 return;
 
-            int clamped = Math.Clamp(percent, 0, 100);
-            int halfSpan = Math.Max(1, (int)Math.Round(400.0 * (clamped / 100.0)));
-            var minRes = await can.SetParamAsync("MOT_PWM_MIN", 1500 - halfSpan, saveToFlash: true, 400);
-            var maxRes = await can.SetParamAsync("MOT_PWM_MAX", 1500 + halfSpan, saveToFlash: true, 400);
+            await _speedLimitLock.WaitAsync();
+            try
+            {
+                if (can == null || !can.IsOpen)
+                    return;
 
-            if (minRes.Ok && maxRes.Ok)
-            {
-                int actualPct = ComputeSpeedLimitPercent(minRes.Value, maxRes.Value);
-                MainWindowViewModel.Instance?.LogToControlBox($"Pixhawk max thruster speed set to {actualPct}%.");
+                int clamped = Math.Clamp(percent, 0, 100);
+                int halfSpan = Math.Max(1, (int)Math.Round(400.0 * (clamped / 100.0)));
+                var minRes = await can.SetParamAsync("MOT_PWM_MIN", 1500 - halfSpan, saveToFlash: true, 400);
+                var maxRes = await can.SetParamAsync("MOT_PWM_MAX", 1500 + halfSpan, saveToFlash: true, 400);
+
+                if (minRes.Ok && maxRes.Ok)
+                {
+                    int actualPct = ComputeSpeedLimitPercent(minRes.Value, maxRes.Value);
+                    _lastSyncedSpeedLimitPercent = actualPct;
+                    MainWindowViewModel.Instance?.LogToControlBox($"Pixhawk max thruster speed set to {actualPct}%.");
+                }
+                else
+                {
+                    string err = !minRes.Ok ? minRes.StatusMessage : maxRes.StatusMessage;
+                    MainWindowViewModel.Instance?.LogToControlBox($"Failed to set Pixhawk speed limit: {err}.");
+                }
             }
-            else
+            finally
             {
-                string err = !minRes.Ok ? minRes.StatusMessage : maxRes.StatusMessage;
-                MainWindowViewModel.Instance?.LogToControlBox($"Failed to set Pixhawk speed limit: {err}.");
+                _speedLimitLock.Release();
             }
         }
 

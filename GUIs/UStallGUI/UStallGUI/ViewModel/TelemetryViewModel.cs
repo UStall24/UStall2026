@@ -4,6 +4,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Threading;
 using UStallGUI.Helpers;
 
 namespace UStallGUI.ViewModel
@@ -16,6 +18,10 @@ namespace UStallGUI.ViewModel
 
         private readonly UsbCANWrapper _can;
         private readonly object _dataLock = new();
+        private readonly DispatcherTimer? _uiRefreshTimer;
+        private bool _attDirty;
+        private bool _gyroDirty;
+        private bool _accelDirty;
 
         private bool _isTabVisible;
         private bool _userPaused;
@@ -52,6 +58,8 @@ namespace UStallGUI.ViewModel
             {
                 if (Set(ref _isStreaming, value))
                 {
+                    if (value)
+                        _uiRefreshTimer?.Start();
                     RaisePropertyChanged(nameof(StreamButtonText));
                 }
             }
@@ -130,6 +138,17 @@ namespace UStallGUI.ViewModel
             _can.ImuGyroReceived += OnImuGyroReceived;
             _can.ImuAccelReceived += OnImuAccelReceived;
 
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher != null)
+            {
+                _uiRefreshTimer = new DispatcherTimer(
+                    TimeSpan.FromMilliseconds(50),
+                    DispatcherPriority.Background,
+                    (_, _) => FlushPendingUiUpdates(),
+                    dispatcher);
+                _uiRefreshTimer.Start();
+            }
+
             ToggleStreamCommand = new RelayCommand(() => _ = ToggleStreamAsync());
         }
 
@@ -137,6 +156,48 @@ namespace UStallGUI.ViewModel
         {
             string sign = value >= 0 ? "+" : string.Empty;
             return $"{sign}{value.ToString(fmt, CultureInfo.InvariantCulture)}{unit}";
+        }
+
+        private void FlushPendingUiUpdates()
+        {
+            bool att, gyro, accel;
+            lock (_dataLock)
+            {
+                att = _attDirty;
+                gyro = _gyroDirty;
+                accel = _accelDirty;
+                _attDirty = false;
+                _gyroDirty = false;
+                _accelDirty = false;
+            }
+
+            if (!att && !gyro && !accel)
+                return;
+
+            if (att)
+            {
+                RaisePropertyChanged(nameof(HasAttitude));
+                RaisePropertyChanged(nameof(AhrsHealthy));
+                RaisePropertyChanged(nameof(AhrsStatusText));
+                RaisePropertyChanged(nameof(RollText));
+                RaisePropertyChanged(nameof(PitchText));
+                RaisePropertyChanged(nameof(YawText));
+            }
+            if (gyro)
+            {
+                RaisePropertyChanged(nameof(GyroXText));
+                RaisePropertyChanged(nameof(GyroYText));
+                RaisePropertyChanged(nameof(GyroZText));
+            }
+            if (accel)
+            {
+                RaisePropertyChanged(nameof(AccelXText));
+                RaisePropertyChanged(nameof(AccelYText));
+                RaisePropertyChanged(nameof(AccelZText));
+                RaisePropertyChanged(nameof(AccelNormText));
+            }
+            RaisePropertyChanged(nameof(FrameCount));
+            RaisePropertyChanged(nameof(LastUpdateText));
         }
 
         private void OnImuAttitudeReceived(ImuAttitudeSample sample)
@@ -150,16 +211,8 @@ namespace UStallGUI.ViewModel
                 _ahrsHealthy = sample.AhrsHealthy;
                 _frameCount++;
                 _lastUpdateText = DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
+                _attDirty = true;
             }
-
-            RaisePropertyChanged(nameof(HasAttitude));
-            RaisePropertyChanged(nameof(AhrsHealthy));
-            RaisePropertyChanged(nameof(AhrsStatusText));
-            RaisePropertyChanged(nameof(RollText));
-            RaisePropertyChanged(nameof(PitchText));
-            RaisePropertyChanged(nameof(YawText));
-            RaisePropertyChanged(nameof(FrameCount));
-            RaisePropertyChanged(nameof(LastUpdateText));
         }
 
         private void OnImuGyroReceived(ImuVectorSample sample)
@@ -172,13 +225,8 @@ namespace UStallGUI.ViewModel
                 _gyroZ = sample.Z;
                 _frameCount++;
                 _lastUpdateText = DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
+                _gyroDirty = true;
             }
-
-            RaisePropertyChanged(nameof(GyroXText));
-            RaisePropertyChanged(nameof(GyroYText));
-            RaisePropertyChanged(nameof(GyroZText));
-            RaisePropertyChanged(nameof(FrameCount));
-            RaisePropertyChanged(nameof(LastUpdateText));
         }
 
         private void OnImuAccelReceived(ImuVectorSample sample)
@@ -191,14 +239,8 @@ namespace UStallGUI.ViewModel
                 _accelZ = sample.Z;
                 _frameCount++;
                 _lastUpdateText = DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
+                _accelDirty = true;
             }
-
-            RaisePropertyChanged(nameof(AccelXText));
-            RaisePropertyChanged(nameof(AccelYText));
-            RaisePropertyChanged(nameof(AccelZText));
-            RaisePropertyChanged(nameof(AccelNormText));
-            RaisePropertyChanged(nameof(FrameCount));
-            RaisePropertyChanged(nameof(LastUpdateText));
         }
 
         public void OnTabVisibilityChanged(bool isVisible)
@@ -229,6 +271,7 @@ namespace UStallGUI.ViewModel
         {
             _isTabVisible = false;
             IsStreaming = false;
+            _uiRefreshTimer?.Stop();
             if (_can.IsOpen)
             {
                 _can.SendFrame((ushort)SendAddressesControlUnit.ImuConfig, new byte[] { 0, ImuMaskAll });

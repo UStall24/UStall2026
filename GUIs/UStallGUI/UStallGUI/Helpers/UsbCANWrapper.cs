@@ -43,6 +43,7 @@ namespace UStallGUI.Helpers
     {
         private const CanusbSpeed Speed = CanusbSpeed.CANUSB_SPEED_125000;
         private const int MaxParamNameLength = 16;
+        private const int MaxRxBufferBytes = 4096;
         private static readonly byte[] HeartbeatAckPayload = new byte[] { 2 };
 
         private readonly object _txLock = new();
@@ -247,7 +248,8 @@ namespace UStallGUI.Helpers
                 (ushort)SendAddressesControlUnit.Health,
                 (ushort)RecieveAddressesControlUnit.Health,
                 Array.Empty<byte>(),
-                timeoutMs);
+                timeoutMs,
+                data => data.Length > 0 && data[0] == 1);
 
             bool ok = resp.Length > 0;
             Log(ok ? "Health response received within timeout." : "Health response not received within timeout.");
@@ -398,6 +400,11 @@ namespace UStallGUI.Helpers
 
         private void ProcessRxBuffer(ref List<(ushort rxId, byte[] data)>? frames)
         {
+            if (_rxBuffer.Count > MaxRxBufferBytes)
+            {
+                _rxBuffer.RemoveRange(0, _rxBuffer.Count - MaxRxBufferBytes);
+            }
+
             while (true)
             {
                 // Minimum Waveshare CAN data frame is 5 bytes (0-byte DLC: AA C0 ID_L ID_H 55)
@@ -412,10 +419,27 @@ namespace UStallGUI.Helpers
                 }
 
                 byte header = _rxBuffer[1];
+                int frameType = header >> 4;
                 int dlc = header & 0x0F;
 
-                // Check for CAN data frame: high nibble == 0xC and valid DLC (0..8)
-                if ((header >> 4) != 0x0C || dlc > 8)
+                // Skip 29-bit extended CAN frames (0xE0..0xE8: AA + header + 4-byte ID + data(dlc) + 0x55)
+                if (frameType == 0x0E && dlc <= 8)
+                {
+                    int extFrameLen = dlc + 7;
+                    if (_rxBuffer.Count < extFrameLen)
+                        return;
+
+                    if (_rxBuffer[extFrameLen - 1] == 0x55)
+                    {
+                        _rxBuffer.RemoveRange(0, extFrameLen);
+                        continue;
+                    }
+                    _rxBuffer.RemoveAt(0);
+                    continue;
+                }
+
+                // Check for standard CAN data frame: high nibble == 0xC and valid DLC (0..8)
+                if (frameType != 0x0C || dlc > 8)
                 {
                     _rxBuffer.RemoveAt(0);
                     continue;
