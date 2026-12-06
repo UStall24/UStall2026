@@ -414,7 +414,8 @@ namespace UStallGUI.ViewModel
             can.TelemetryReceived += OnPixhawkTelemetryReceived;
             ComPort = !string.IsNullOrEmpty(can.ComPort) ? can.ComPort : "Not Connected";
 
-            currentConfig = ConfigLoader.LoadConfigGUI();
+            ConfigLoader.CurrentConfig ??= ConfigLoader.LoadConfigGUI();
+            currentConfig = ConfigLoader.CurrentConfig;
             _selectedFlightMode = currentConfig.FlightMode;
             ControllerHandlerViewModel.CurrentFlightMode = _selectedFlightMode;
             _maxThrusterSpeedPercent = Math.Clamp(currentConfig.MaxThrusterSpeedPercent, 0, 100);
