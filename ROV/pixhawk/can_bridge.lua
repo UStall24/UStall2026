@@ -458,12 +458,20 @@ local function neutralize_controls()
     end
 end
 
--- Apply gentle upward heave (SURFACE_THROTTLE_PWM) while keeping all other axes neutral
+-- Apply gentle upward heave (~1550 us physical ESC PWM) in STABILIZE mode while keeping
+-- other axes neutral. Compensates for max_speed_percent (MOT_PWM_MIN/MAX) so low speed
+-- limits do not scale auto-surface heave into the ESC deadband (stays 1500 us at 0%).
 local function apply_surface_controls()
     init_rc_channels()
+    local heave_pwm = 1500
+    if max_speed_percent > 0 then
+        local delta = C.SURFACE_THROTTLE_PWM - 1500
+        local compensated = math.floor(1500 + (delta * 100.0 / max_speed_percent) + 0.5)
+        heave_pwm = math.min(1900, math.max(C.SURFACE_THROTTLE_PWM, compensated))
+    end
     for i = 1, #control_channels do
         if i == 3 then
-            set_override(control_channels[i], C.SURFACE_THROTTLE_PWM)
+            set_override(control_channels[i], heave_pwm)
         else
             set_override(control_channels[i], 1500)
         end
@@ -549,6 +557,12 @@ local function end_motor_test()
     last_requested_mode = -1
     if not was_armed_before_test then
         safe_disarm()
+        if not arming:is_armed() then
+            clear_control_overrides()
+            was_armed = false
+        else
+            neutralize_controls()
+        end
         safe_set_mode(saved_mode_before_test)
     else
         safe_set_mode(saved_mode_before_test)
@@ -605,6 +619,15 @@ local function handle_motor_test(data)
     -- Always switch to MANUAL mode (19) during bench motor tests so IMU attitude controller
     -- does not fight the test or drive other thrusters
     safe_set_mode(19)
+    if vehicle:get_mode() ~= 19 then
+        if not was_armed_before_test then
+            clear_control_overrides()
+        end
+        safe_set_mode(saved_mode_before_test)
+        gcs:send_text(3, "CAN bridge: motor test failed to enter MANUAL mode")
+        send_u8(C.TX_TEST_MOTOR, 0)
+        return
+    end
     if not was_armed_before_test then
         safe_arm()
     end

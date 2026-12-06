@@ -1122,10 +1122,50 @@ class TestBench:
         _, _, y_cdeg = struct.unpack("<hhh", bytes(f_att["data"][0:6]))
         self.assert_true(abs(y_cdeg / 100.0 - (-10.0)) <= 0.05, f"350 deg yaw must wrap to -10 deg, got {y_cdeg / 100.0}")
 
-        # 6. IMU stream auto-pauses after 15s of topside silence
+        # 6. IMU stream stays alive past 15s when disarmed if topside sends RX_HEALTH [2] keep-alive, then pauses after 15s silence
+        self.harness.advance_time(10000)
+        self.harness.push_can_rx("dev1", 40, [2])
+        self.harness.step_update()
+        f_keep = self.harness.pop_can_tx("dev1")
+        self.assert_true(f_keep is not None and f_keep["id"] == 182, "IMU stream must continue on RX_HEALTH [2] keep-alive without echoing ID 41")
+        self.harness.clear_tx_queues()
+
         self.harness.advance_time(15100)
         self.harness.step_update()
         self.assert_equal(self.harness.pop_can_tx("dev1"), None, "IMU stream must pause after 15s of topside silence")
+
+        # Disable IMU stream before subsequent TX-queue assertions
+        self.harness.push_can_rx("dev1", 180, [0, 7])
+        self.harness.step_update()
+        self.harness.clear_tx_queues()
+
+        # 7. Bench motor test aborts cleanly without arming if switching to MANUAL (19) fails
+        self.harness.eval("vehicle._mode = 0; vehicle.mode_change_allowed = false")
+        self.harness.push_can_rx("dev1", 170, [160, 128, 128, 128, 128, 128, 50])
+        self.harness.step_update()
+        resp_mt = self.harness.pop_can_tx("dev1")
+        self.assert_true(resp_mt is not None and resp_mt["id"] == 171 and resp_mt["data"] == [0], "Motor test must reject [0] if MANUAL mode entry fails")
+        self.assert_equal(self.harness.is_armed(), False, "Must not arm if MANUAL mode entry fails")
+        self.assert_equal(self.harness.get_rc_override(5), 0, "RC overrides must be cleared on failed MANUAL mode entry")
+        self.harness.eval("vehicle.mode_change_allowed = true")
+
+        # 8. Auto-surface heave compensates for 50% speed limit (1550 target -> 1600 RC override) and respects 0%
+        self.param_set("MOT_PWM_MIN", 1300, save=1, seq=9)
+        self.param_set("MOT_PWM_MAX", 1700, save=1, seq=10)
+        self.harness.push_can_rx("dev1", 60, [0])
+        self.harness.step_update()
+        self.harness.clear_tx_queues()
+        for _ in range(3):
+            self.harness.advance_time(2000)
+            self.harness.step_update()
+        self.assert_equal(self.harness.get_rc_override(3), 1600, "Auto-surface RC3 must compensate to 1600 us at 50% speed limit")
+        self.harness.clear_tx_queues()
+        self.param_set("MOT_PWM_MIN", 1499, save=1, seq=11)
+        self.param_set("MOT_PWM_MAX", 1501, save=1, seq=12)
+        for _ in range(3):
+            self.harness.advance_time(2000)
+            self.harness.step_update()
+        self.assert_equal(self.harness.get_rc_override(3), 1500, "Auto-surface RC3 must remain neutral at 0% speed limit")
 
     def run_all(self):
         print("=" * 70)

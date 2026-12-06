@@ -518,9 +518,44 @@ run_case("Safety Guards, Actual Arm Mode, Yaw Wrap & IMU Idle Pause", function()
     local _, _, y = string.unpack("<hhh", string.char(fatt:data(0), fatt:data(1), fatt:data(2), fatt:data(3), fatt:data(4), fatt:data(5)))
     assert_true(math.abs(y / 100.0 - (-10.0)) <= 0.05, "350 deg yaw wrapped to -10 deg")
 
+    -- Keep-alive via RX_HEALTH [2] keeps IMU streaming alive, then 15s silence pauses it
+    mock.advance_time(10000)
+    CAN.dev1:push_rx(40, {2})
+    update()
+    local fkeep = table.remove(CAN.dev1.tx_queue, 1)
+    assert_true(fkeep ~= nil and fkeep:id_signed() == 182, "IMU stream kept alive by RX_HEALTH [2]")
+    CAN.dev1.tx_queue = {}
+
     mock.advance_time(15100)
     update()
     assert_eq(#CAN.dev1.tx_queue, 0, "IMU stream paused after 15s silence")
+
+    -- Disable IMU stream before subsequent TX-queue assertions
+    CAN.dev1:push_rx(180, {0, 7})
+    update()
+    CAN.dev1.tx_queue = {}
+
+    -- Motor test aborts without arming if MANUAL mode (19) entry fails
+    vehicle._mode = 0
+    vehicle.mode_change_allowed = false
+    CAN.dev1:push_rx(170, {160, 128, 128, 128, 128, 128, 50})
+    update()
+    local fmt = table.remove(CAN.dev1.tx_queue, 1)
+    assert_true(fmt ~= nil and fmt:id_signed() == 171 and fmt:data(0) == 0, "Motor test rejected if MANUAL mode fails")
+    assert_eq(arming:is_armed(), false, "Must not arm when MANUAL mode entry fails")
+    vehicle.mode_change_allowed = true
+
+    -- Auto-surface heave compensates for 50% speed limit (1600 us RC3 -> 1550 us physical)
+    param_set("MOT_PWM_MIN", 1300, 1, 3)
+    param_set("MOT_PWM_MAX", 1700, 1, 4)
+    CAN.dev1:push_rx(60, {0})
+    update()
+    CAN.dev1.tx_queue = {}
+    for _ = 1, 3 do
+        mock.advance_time(2000)
+        update()
+    end
+    assert_eq(rc:get_channel(3).override_pwm, 1600, "Auto-surface RC3 compensated to 1600 us at 50% speed limit")
 end)
 
 print(string.rep("=", 72))

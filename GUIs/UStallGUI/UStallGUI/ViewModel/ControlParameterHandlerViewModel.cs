@@ -409,7 +409,10 @@ namespace UStallGUI.ViewModel
                 }
 
                 if (motorOk && gainOk)
+                {
                     MainWindowViewModel.Instance.LogToControlBox("Pulled thruster directions, ESC ports, axis gains, and speed limit from Pixhawk.");
+                    await CheckBoardOrientationConsistencyAsync();
+                }
                 else
                     MainWindowViewModel.Instance.LogToControlBox("Pull from Pixhawk incomplete or timed out.");
             }
@@ -482,11 +485,12 @@ namespace UStallGUI.ViewModel
                     }
                 }
 
+                bool orientationOk = true;
                 bool orientationChanged = false;
                 bool customRotRebootNeeded = false;
                 if (!disarmRequired && motorOk)
                 {
-                    (orientationChanged, customRotRebootNeeded) = await SyncBoardOrientationForForwardRefAsync();
+                    (orientationOk, orientationChanged, customRotRebootNeeded) = await SyncBoardOrientationForForwardRefAsync();
                 }
 
                 if (disarmRequired)
@@ -505,7 +509,7 @@ namespace UStallGUI.ViewModel
                         gainOk = false;
                 }
 
-                if (motorOk && gainOk)
+                if (motorOk && gainOk && orientationOk)
                 {
                     MainWindowViewModel.Instance.LogToControlBox("Applied thruster directions, ESC ports, and axis gains to Pixhawk (saved to params).");
                     if (customRotRebootNeeded)
@@ -518,6 +522,11 @@ namespace UStallGUI.ViewModel
                         MainWindowViewModel.Instance.LogToControlBox(
                             $"Updated Pixhawk AHRS board orientation for FWD = {ForwardReferenceOptions[_selectedForwardReferenceIndex]}. Reboot Pixhawk before using STABILIZE/DEPTH_HOLD.");
                     }
+                }
+                else if (motorOk && gainOk && !orientationOk)
+                {
+                    MainWindowViewModel.Instance.LogToControlBox(
+                        $"Thruster config & gains saved, but updating AHRS board orientation for FWD = {ForwardReferenceOptions[_selectedForwardReferenceIndex]} failed! Retry 'Apply to Pixhawk' before using STABILIZE/DEPTH_HOLD.");
                 }
                 else if (disarmRequired && gainOk)
                     MainWindowViewModel.Instance.LogToControlBox("Axis gains saved, but Pixhawk rejected motor direction/port changes (disarm thrusters first).");
@@ -535,42 +544,85 @@ namespace UStallGUI.ViewModel
         }
 
         /// <summary>
+        /// Checks whether Pixhawk's AHRS_ORIENTATION / CUST_ROT1_YAW matches the inferred forward reference
+        /// and warns the operator if they are out of sync (e.g. after rebooting with CUST_ROT_ENABLE=1).
+        /// </summary>
+        private async Task CheckBoardOrientationConsistencyAsync()
+        {
+            var orientRes = await can.GetParamAsync("AHRS_ORIENTATION", 400);
+            if (!orientRes.Ok)
+                return;
+
+            int orient = (int)Math.Round(orientRes.Value);
+            if (_selectedForwardReferenceIndex == 0)
+            {
+                if (orient != 4)
+                {
+                    MainWindowViewModel.Instance?.LogToControlBox(
+                        $"Warning: FWD = M6, but Pixhawk AHRS_ORIENTATION={orient} (expected 4 / Yaw 180°). Click 'Apply to Pixhawk' and reboot.");
+                }
+                return;
+            }
+
+            float expectedYaw = _selectedForwardReferenceIndex == 1 ? -60f : 60f;
+            if (orient != 100)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox(
+                    $"Warning: FWD = {ForwardReferenceOptions[_selectedForwardReferenceIndex]}, but Pixhawk AHRS_ORIENTATION={orient} (expected 100 / Custom 1 with yaw {expectedYaw:+#;-#;0}°). Click 'Apply to Pixhawk' and reboot.");
+                return;
+            }
+
+            var yawRes = await can.GetParamAsync("CUST_ROT1_YAW", 400);
+            if (yawRes.Ok && Math.Abs(yawRes.Value - expectedYaw) > 1.0f)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox(
+                    $"Warning: FWD = {ForwardReferenceOptions[_selectedForwardReferenceIndex]}, but Pixhawk CUST_ROT1_YAW={yawRes.Value:0.#}° (expected {expectedYaw:+#;-#;0}°). Click 'Apply to Pixhawk' and reboot.");
+            }
+        }
+
+        /// <summary>
         /// Aligns Pixhawk AHRS_ORIENTATION (and CUST_ROT1_* for 120° rotations) with the selected
         /// forward reference so STABILIZE and DEPTH_HOLD stay aligned with the remapped thrusters.
         /// Default FWD=M6 uses ROTATION_YAW_180 (4); FWD=M2 uses custom yaw -60°; FWD=M4 uses custom yaw +60°.
         /// </summary>
-        private async Task<(bool orientationChanged, bool customRotRebootNeeded)> SyncBoardOrientationForForwardRefAsync()
+        private async Task<(bool ok, bool orientationChanged, bool customRotRebootNeeded)> SyncBoardOrientationForForwardRefAsync()
         {
             var curOrientRes = await can.GetParamAsync("AHRS_ORIENTATION", 400);
-            int curOrient = curOrientRes.Ok ? (int)Math.Round(curOrientRes.Value) : -1;
+            if (!curOrientRes.Ok)
+                return (false, false, false);
+
+            int curOrient = (int)Math.Round(curOrientRes.Value);
 
             if (_selectedForwardReferenceIndex == 0)
             {
                 if (curOrient == 4)
-                    return (false, false);
+                    return (true, false, false);
 
                 var res = await can.SetParamAsync("AHRS_ORIENTATION", 4f, saveToFlash: true, 400);
-                return (res.Ok, false);
+                return (res.Ok, res.Ok, false);
             }
 
             float targetYawDeg = _selectedForwardReferenceIndex == 1 ? -60f : 60f;
             var enableRes = await can.SetParamAsync("CUST_ROT_ENABLE", 1f, saveToFlash: true, 400);
             if (!enableRes.Ok)
-                return (false, false);
+                return (false, false, false);
 
             var curYawRes = await can.GetParamAsync("CUST_ROT1_YAW", 400);
             if (!curYawRes.Ok)
             {
                 // ArduPilot only registers CUST_ROT1_* parameters after rebooting with CUST_ROT_ENABLE=1
-                return (false, curYawRes.Status == PixhawkParamStatus.NotFound);
+                if (curYawRes.Status == PixhawkParamStatus.NotFound)
+                    return (true, false, true);
+                return (false, false, false);
             }
 
             bool yawChanged = Math.Abs(curYawRes.Value - targetYawDeg) > 0.1f;
-            await can.SetParamAsync("CUST_ROT1_ROLL", 0f, saveToFlash: true, 400);
-            await can.SetParamAsync("CUST_ROT1_PITCH", 0f, saveToFlash: true, 400);
+            var rollRes = await can.SetParamAsync("CUST_ROT1_ROLL", 0f, saveToFlash: true, 400);
+            var pitchRes = await can.SetParamAsync("CUST_ROT1_PITCH", 0f, saveToFlash: true, 400);
             var yawRes = await can.SetParamAsync("CUST_ROT1_YAW", targetYawDeg, saveToFlash: true, 400);
             var orientRes = await can.SetParamAsync("AHRS_ORIENTATION", 100f, saveToFlash: true, 400); // ROTATION_CUSTOM_1
-            return (yawRes.Ok && orientRes.Ok && (yawChanged || curOrient != 100), false);
+            bool allOk = rollRes.Ok && pitchRes.Ok && yawRes.Ok && orientRes.Ok;
+            return (allOk, allOk && (yawChanged || curOrient != 100), false);
         }
 
         public void SyncParameterFromPixhawk(string name, float value)

@@ -15,10 +15,12 @@ namespace UStallGUI.ViewModel
         public static TelemetryViewModel? Instance { get; private set; }
 
         private const byte ImuMaskAll = 7; // Attitude (1) | Gyro (2) | Accel (4)
+        private static readonly byte[] KeepAlivePayload = new byte[] { 2 }; // RX_HEALTH [2] refreshes bridge activity without echo
 
         private readonly UsbCANWrapper _can;
         private readonly object _dataLock = new();
         private readonly DispatcherTimer? _uiRefreshTimer;
+        private readonly DispatcherTimer? _keepAliveTimer;
         private bool _attDirty;
         private bool _gyroDirty;
         private bool _accelDirty;
@@ -59,7 +61,15 @@ namespace UStallGUI.ViewModel
                 if (Set(ref _isStreaming, value))
                 {
                     if (value)
+                    {
                         _uiRefreshTimer?.Start();
+                        _keepAliveTimer?.Start();
+                    }
+                    else
+                    {
+                        _uiRefreshTimer?.Stop();
+                        _keepAliveTimer?.Stop();
+                    }
                     RaisePropertyChanged(nameof(StreamButtonText));
                 }
             }
@@ -146,7 +156,19 @@ namespace UStallGUI.ViewModel
                     DispatcherPriority.Background,
                     (_, _) => FlushPendingUiUpdates(),
                     dispatcher);
-                _uiRefreshTimer.Start();
+
+                // Keep Pixhawk's 15s IMU idle watchdog alive while viewing Telemetry disarmed with no controller active
+                _keepAliveTimer = new DispatcherTimer(
+                    TimeSpan.FromSeconds(5),
+                    DispatcherPriority.Background,
+                    (_, _) =>
+                    {
+                        if (_isStreaming && _isTabVisible && _can.IsOpen)
+                        {
+                            _can.SendFrame((ushort)SendAddressesControlUnit.Health, KeepAlivePayload);
+                        }
+                    },
+                    dispatcher);
             }
 
             ToggleStreamCommand = new RelayCommand(() => _ = ToggleStreamAsync());
@@ -272,6 +294,7 @@ namespace UStallGUI.ViewModel
             _isTabVisible = false;
             IsStreaming = false;
             _uiRefreshTimer?.Stop();
+            _keepAliveTimer?.Stop();
             if (_can.IsOpen)
             {
                 _can.SendFrame((ushort)SendAddressesControlUnit.ImuConfig, new byte[] { 0, ImuMaskAll });

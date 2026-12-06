@@ -4,6 +4,7 @@ using System;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
 using UStallGUI.Helpers;
 using UStallGUI.Model;
 
@@ -77,6 +78,7 @@ namespace UStallGUI.ViewModel
         private string _comPort = "Auto";
         private readonly object _telemetryLock = new();
         private bool _isArmed = false;
+        private byte? _activeArduSubMode = null;
         private string _activeArduSubModeText = string.Empty;
         private bool _isConnecting = false;
         private bool _isArming = false;
@@ -160,6 +162,7 @@ namespace UStallGUI.ViewModel
 
             lock (_telemetryLock)
             {
+                _activeArduSubMode = arduSubMode;
                 modeChanged = _activeArduSubModeText != modeText;
                 _activeArduSubModeText = modeText;
 
@@ -169,10 +172,41 @@ namespace UStallGUI.ViewModel
 
             if (armedChanged || modeChanged)
             {
-                RaisePropertyChanged(nameof(IsArmed));
-                RaisePropertyChanged(nameof(ArmedStatusText));
-                QuickSetupViewModel.Instance?.NotifyArmedStateChanged();
+                void Notify()
+                {
+                    RaisePropertyChanged(nameof(IsArmed));
+                    RaisePropertyChanged(nameof(ArmedStatusText));
+                    QuickSetupViewModel.Instance?.NotifyArmedStateChanged();
+                }
+
+                var dispatcher = Application.Current?.Dispatcher;
+                if (dispatcher != null && !dispatcher.CheckAccess())
+                    dispatcher.BeginInvoke(Notify);
+                else
+                    Notify();
             }
+        }
+
+        private static FlightMode? TryMapArduSubModeToFlightMode(byte arduSubMode) => arduSubMode switch
+        {
+            0 => FlightMode.Stabilize,
+            2 => FlightMode.DepthHold,
+            19 => FlightMode.Manual,
+            _ => null,
+        };
+
+        private void SyncSelectedFlightModeSilently(FlightMode mode)
+        {
+            if (_selectedFlightMode == mode)
+                return;
+
+            _selectedFlightMode = mode;
+            currentConfig.FlightMode = mode;
+            ControllerHandlerViewModel.CurrentFlightMode = mode;
+            UpdateConfig();
+            RaisePropertyChanged(nameof(SelectedFlightMode));
+            RaisePropertyChanged(nameof(SelectedFlightModeIndex));
+            QuickSetupViewModel.Instance?.NotifyFlightModeChanged();
         }
 
         public byte UpdateInterval // in ms
@@ -549,11 +583,21 @@ namespace UStallGUI.ViewModel
                     // Probe health once so armed state & active ArduSub mode are synced immediately
                     await can.TestConnectionAsync(300);
                     MainWindowViewModel.Instance.LogToControlBox($"Connected to Pixhawk on {ComPort} ({ArmedStatusText}).");
-                    // Only apply the GUI's selected flight mode when disarmed so reconnecting
-                    // never interrupts an already-armed ROV's active mode.
+                    // Only apply the GUI's selected flight mode when disarmed; when reconnecting to an
+                    // already-armed ROV, sync the GUI mode silently so the 50 Hz controller loop does
+                    // not overwrite the ROV's active flight mode on the next tick.
                     if (!IsArmed)
                     {
                         SendFlightModeFrame(SelectedFlightMode);
+                    }
+                    else
+                    {
+                        byte? activeMode;
+                        lock (_telemetryLock) activeMode = _activeArduSubMode;
+                        if (activeMode.HasValue && TryMapArduSubModeToFlightMode(activeMode.Value) is FlightMode mapped)
+                        {
+                            SyncSelectedFlightModeSilently(mapped);
+                        }
                     }
                     // Pull persisted motor config, axis gains, and global speed limit from Pixhawk
                     if (App.Instance?.ControlParamterHandlerViewModelGetter != null)
@@ -676,7 +720,15 @@ namespace UStallGUI.ViewModel
                     byte actualMode = response.Length >= 2 ? response[1] : modePayload[0];
                     OnPixhawkTelemetryReceived(true, actualMode);
                     MainWindowViewModel.Instance.UpdateConnectionStatusLCE(LceConnectionStatus.Connected);
-                    MainWindowViewModel.Instance.LogToControlBox($"Thrusters ARMED successfully ({FormatArduSubMode(actualMode)}).");
+                    if (actualMode != modePayload[0])
+                    {
+                        MainWindowViewModel.Instance.LogToControlBox(
+                            $"Thrusters ARMED in {FormatArduSubMode(actualMode)} (requested {FormatArduSubMode(modePayload[0])} was not accepted — check depth sensor / mode requirements).");
+                    }
+                    else
+                    {
+                        MainWindowViewModel.Instance.LogToControlBox($"Thrusters ARMED successfully ({FormatArduSubMode(actualMode)}).");
+                    }
                 }
                 else if (response.Length > 0 && response[0] == 0)
                 {

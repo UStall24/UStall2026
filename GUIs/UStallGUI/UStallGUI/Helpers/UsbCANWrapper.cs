@@ -297,54 +297,76 @@ namespace UStallGUI.Helpers
             await _paramLock.WaitAsync();
             try
             {
-                if (!IsOpen)
-                    return new PixhawkParamResult(false, 0f, PixhawkParamStatus.NotConnected);
+                const int maxAttempts = 2;
+                PixhawkParamResult lastResult = new(false, 0f, PixhawkParamStatus.Timeout);
 
-                byte seq = (byte)(_paramSeq++ & 0x0F);
-
-                // Send 1..3 name chunks (up to 7 ASCII bytes per CAN frame)
-                for (int offset = 0, chunkIdx = 0; offset < nameBytes.Length; offset += 7, chunkIdx++)
+                for (int attempt = 0; attempt < maxAttempts; attempt++)
                 {
-                    int len = Math.Min(7, nameBytes.Length - offset);
-                    byte[] chunkFrame = new byte[1 + len];
-                    chunkFrame[0] = (byte)((seq << 4) | chunkIdx);
-                    Buffer.BlockCopy(nameBytes, offset, chunkFrame, 1, len);
-                    if (!SendFrame((ushort)SendAddressesControlUnit.Param, chunkFrame))
+                    if (!IsOpen)
                         return new PixhawkParamResult(false, 0f, PixhawkParamStatus.NotConnected);
-                }
 
-                // Send Execute frame (ftype = 3): GET = 2 B, SET = 7 B
-                byte[] execFrame;
-                if (isSet)
-                {
-                    execFrame = new byte[7];
-                    execFrame[0] = (byte)((seq << 4) | 0x03);
-                    execFrame[1] = (byte)nameBytes.Length;
-                    execFrame[2] = (byte)(saveToFlash ? 1 : 0);
-                    BinaryPrimitives.WriteSingleLittleEndian(execFrame.AsSpan(3, 4), value);
-                }
-                else
-                {
-                    execFrame = new byte[]
+                    byte seq = (byte)(_paramSeq++ & 0x0F);
+
+                    // Send 1..3 name chunks (up to 7 ASCII bytes per CAN frame)
+                    for (int offset = 0, chunkIdx = 0; offset < nameBytes.Length; offset += 7, chunkIdx++)
                     {
-                        (byte)((seq << 4) | 0x03),
-                        (byte)nameBytes.Length
-                    };
+                        int len = Math.Min(7, nameBytes.Length - offset);
+                        byte[] chunkFrame = new byte[1 + len];
+                        chunkFrame[0] = (byte)((seq << 4) | chunkIdx);
+                        Buffer.BlockCopy(nameBytes, offset, chunkFrame, 1, len);
+                        if (!SendFrame((ushort)SendAddressesControlUnit.Param, chunkFrame))
+                            return new PixhawkParamResult(false, 0f, PixhawkParamStatus.NotConnected);
+                    }
+
+                    // Send Execute frame (ftype = 3): GET = 2 B, SET = 7 B
+                    byte[] execFrame;
+                    if (isSet)
+                    {
+                        execFrame = new byte[7];
+                        execFrame[0] = (byte)((seq << 4) | 0x03);
+                        execFrame[1] = (byte)nameBytes.Length;
+                        execFrame[2] = (byte)(saveToFlash ? 1 : 0);
+                        BinaryPrimitives.WriteSingleLittleEndian(execFrame.AsSpan(3, 4), value);
+                    }
+                    else
+                    {
+                        execFrame = new byte[]
+                        {
+                            (byte)((seq << 4) | 0x03),
+                            (byte)nameBytes.Length
+                        };
+                    }
+
+                    byte[] resp = await SendAndWaitForResponseAsync(
+                        (ushort)SendAddressesControlUnit.Param,
+                        (ushort)RecieveAddressesControlUnit.Param,
+                        execFrame,
+                        timeoutMs,
+                        data => data.Length >= 6 && data[0] == seq);
+
+                    if (resp.Length < 6)
+                    {
+                        lastResult = new PixhawkParamResult(false, 0f, PixhawkParamStatus.Timeout);
+                    }
+                    else
+                    {
+                        var status = (PixhawkParamStatus)resp[1];
+                        float confirmed = BinaryPrimitives.ReadSingleLittleEndian(resp.AsSpan(2, 4));
+                        lastResult = new PixhawkParamResult(status == PixhawkParamStatus.Ok, confirmed, status);
+                    }
+
+                    // Retry once on transient bus drops (Timeout or Incomplete chunk transfer)
+                    if (lastResult.Ok ||
+                        (lastResult.Status != PixhawkParamStatus.Timeout && lastResult.Status != PixhawkParamStatus.Incomplete))
+                    {
+                        return lastResult;
+                    }
+
+                    if (attempt + 1 < maxAttempts)
+                        await Task.Delay(20);
                 }
 
-                byte[] resp = await SendAndWaitForResponseAsync(
-                    (ushort)SendAddressesControlUnit.Param,
-                    (ushort)RecieveAddressesControlUnit.Param,
-                    execFrame,
-                    timeoutMs,
-                    data => data.Length >= 6 && data[0] == seq);
-
-                if (resp.Length < 6)
-                    return new PixhawkParamResult(false, 0f, PixhawkParamStatus.Timeout);
-
-                var status = (PixhawkParamStatus)resp[1];
-                float confirmed = BinaryPrimitives.ReadSingleLittleEndian(resp.AsSpan(2, 4));
-                return new PixhawkParamResult(status == PixhawkParamStatus.Ok, confirmed, status);
+                return lastResult;
             }
             finally
             {
