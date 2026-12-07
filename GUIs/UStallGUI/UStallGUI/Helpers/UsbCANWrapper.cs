@@ -11,6 +11,7 @@ namespace UStallGUI.Helpers
 {
     public readonly record struct ImuAttitudeSample(double RollDeg, double PitchDeg, double YawDeg, bool AhrsHealthy);
     public readonly record struct ImuVectorSample(double X, double Y, double Z);
+    public readonly record struct BaroDepthSample(double DepthMeters, double PressureMbar, double TemperatureC, bool BaroHealthy, bool NearMaxRange);
 
     public enum PixhawkParamStatus : byte
     {
@@ -76,11 +77,12 @@ namespace UStallGUI.Helpers
         public event Action<bool, byte>? TelemetryReceived;
 
         /// <summary>
-        /// Fired when Pixhawk sends AHRS Attitude (ID 182), Gyro (ID 183), or Accel (ID 184) frames.
+        /// Fired when Pixhawk sends AHRS Attitude (ID 182), Gyro (ID 183), Accel (ID 184), or Baro/Depth (ID 185) frames.
         /// </summary>
         public event Action<ImuAttitudeSample>? ImuAttitudeReceived;
         public event Action<ImuVectorSample>? ImuGyroReceived;
         public event Action<ImuVectorSample>? ImuAccelReceived;
+        public event Action<BaroDepthSample>? BaroDepthReceived;
 
         public UsbCANWrapper(bool autoConnect = false)
         {
@@ -88,6 +90,7 @@ namespace UStallGUI.Helpers
             RegisterCallback((ushort)ReceiveAddressesControlUnit.ImuAttitude, OnImuAttitudeFrameReceived);
             RegisterCallback((ushort)ReceiveAddressesControlUnit.ImuGyro, OnImuGyroFrameReceived);
             RegisterCallback((ushort)ReceiveAddressesControlUnit.ImuAccel, OnImuAccelFrameReceived);
+            RegisterCallback((ushort)ReceiveAddressesControlUnit.BaroDepth, OnBaroDepthFrameReceived);
             if (autoConnect)
                 ConnectToCanAdapter();
         }
@@ -153,6 +156,20 @@ namespace UStallGUI.Helpers
         {
             if (TryReadImuVector(data, out var sample))
                 ImuAccelReceived?.Invoke(sample);
+        }
+
+        private void OnBaroDepthFrameReceived(ushort rxId, byte[] data)
+        {
+            if (data == null || data.Length < 6)
+                return;
+
+            double depthMeters = BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(0, 2)) / 100.0;
+            double pressureMbar = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(2, 2)) / 10.0;
+            double temperatureC = BinaryPrimitives.ReadInt16LittleEndian(data.AsSpan(4, 2)) / 100.0;
+            byte status = data.Length >= 7 ? data[6] : (byte)0;
+            bool healthy = (status & 1) != 0;
+            bool nearMaxRange = (status & 2) != 0;
+            BaroDepthReceived?.Invoke(new BaroDepthSample(depthMeters, pressureMbar, temperatureC, healthy, nearMaxRange));
         }
 
         public bool FindCanAdapter()

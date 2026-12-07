@@ -61,9 +61,11 @@
 1	1	AHRS_ORIENTATION	4	2
 1	1	CUST_ROT_ENABLE	1	2
 
-# External Depth Sensor (Bar30 / MS5837 on I2C1) & Indoor Tank EKF (no compass)
+# External Depth Sensor (MS5837-02BA01 2-bar on I2C1, auto-detected by ArduSub 4.7.2+) & Indoor Tank EKF (no compass)
+# Note: BARO_PROBE_EXT=768 enables Keller (256) + MS5837 (512). Verify BARO2_DEVID in QGC after wiring with 3.3V regulator.
 1	1	BARO_PROBE_EXT	768	6
 1	1	BARO_EXT_BUS	1	2
+1	1	BARO_SPEC_GRAV	1.000000000000000000	9
 1	1	COMPASS_USE	0	2
 1	1	COMPASS_USE2	0	2
 1	1	COMPASS_USE3	0	2

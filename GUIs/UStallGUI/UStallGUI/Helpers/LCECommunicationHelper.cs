@@ -34,7 +34,8 @@ namespace UStallGUI.Helpers
         ImuConfig = 181,
         ImuAttitude = 182,
         ImuGyro = 183,
-        ImuAccel = 184
+        ImuAccel = 184,
+        BaroDepth = 185
     }
 
     /// <summary>

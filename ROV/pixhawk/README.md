@@ -22,7 +22,7 @@ This directory contains the translation layer, test bench, and configuration doc
 |   (CAN_P2_DRIVER=2, CAN_D2_PROTOCOL=12, CAN_P2_BITRATE=125k) |
 |   |                                                          |
 |   v                                                          |
-| Lua Script: /APM/scripts/can_bridge.lua (v1.10)              |
+| Lua Script: /APM/scripts/can_bridge.lua (v1.11)              |
 |   - Auto-detects active CAN port (CAN 1 or CAN 2)            |
 |   - Zero-allocation high-frequency CAN parsing (100 Hz)      |
 |   - Auto-detects ArduSub RCMAP parameters dynamically        |
@@ -32,7 +32,7 @@ This directory contains the translation layer, test bench, and configuration doc
 |   v                                                          |
 | ArduSub Flight Controller Core (MANUAL / STABILIZE / ALT)    |
 |   - IMU (Gyros + Accelerometers) for auto-leveling (400 Hz)  |
-|   - External Bar30 / MS5837 Pressure Sensor for Depth Hold   |
+|   - External MS5837-02BA01 (2-bar) Depth Sensor (I2C)        |
 |   - AP_Motors6DOF Thruster Matrix Mixer                      |
 |   |                                                          |
 |   v                                                          |
@@ -78,11 +78,22 @@ Set the following parameters using **QGroundControl** or **Mission Planner**:
 * `RCMAP_PITCH` = `1`, `RCMAP_ROLL` = `2` (ArduSub defaults; `can_bridge.lua` auto-detects all 6 `RCMAP_*` channels)
 * `RC1_DZ`..`RC6_DZ` = `10` (Tight deadband since `can_bridge.lua` already applies a center deadband; keeps low-gain control and auto-surface heave responsive)
 
-### Board Orientation & External Depth Sensor (Bar30 / MS5837 on I2C Port)
+### Board Orientation & External Depth Sensor (MS5837-02BA01 on I2C Port)
 * `AHRS_ORIENTATION` = `4` (`ROTATION_YAW_180` — Pixhawk 4 mounting arrow points to the rear of the ROV when `FWD = M6`; automatically switched to `100` / `CUST_ROT1_YAW = ±60°` when rotating the forward reference to `M2` or `M4`)
 * `CUST_ROT_ENABLE` = `1` (Enables `CUST_ROT1_*` parameters so 120° forward-reference rotation stays aligned with `STABILIZE` and `DEPTH_HOLD`)
-* `BARO_PROBE_EXT` = `768` (Bitmask `256 | 512` enabling MS5837 + MS5803 external I2C pressure sensors for Bar30)
-* `BARO_EXT_BUS` = `1` (I2C bus number corresponding to external I2C port on Pixhawk 4)
+* `BARO_PROBE_EXT` = `768` (Bitmask `256 | 512`: bit 8 = Keller LD, bit 9 = MS5837. ArduSub v4.7.2+ automatically distinguishes `MS5837-02BA01` from `MS5837-30BA` / Bar30 via PROM `C1 > 37000` and registers it as `BARO_TYPE_WATER` — no firmware recompile required)
+* `BARO_EXT_BUS` = `1` (I2C bus index for Pixhawk 4 external I2C port; set `-1` to auto-scan all external I2C buses)
+* `BARO_SPEC_GRAV` = `1.0` (Freshwater / indoor tank; use `1.024` for saltwater)
+* `BARO_PRIMARY` = `0` *(Verify in QGroundControl after first boot with the sensor connected: inspect `BARO*_DEVID` / `SCALED_PRESSURE2` and set `BARO_PRIMARY` to the external MS5837 slot index if ArduSub does not already prioritize it)*
+
+#### MS583702BA01-50 Hardware Wiring & Operating Limits (Datasheet Rev A12)
+> **WARNING — Do NOT wire `MS583702BA01-50` directly to Pixhawk 4 I2C 5 V!**
+> `MS583702BA01-50` is a bare `3.3 × 3.3 × 2.75 mm` SMD component (`VDD = 1.5–3.6 V`, typ `3.0 V`, abs max `4.0 V`), whereas the Pixhawk 4 external I2C port supplies `5 V` on VCC (with `3.3 V` SDA/SCL logic).
+* **Power & Bypass:** Step Pixhawk's `5 V` down to `3.0–3.3 V` with a clean LDO (continuous ramp from GND to VDD, hold-off `< 0.1 V` for `≥ 200 ms` on power cycle), and place a `100 nF` min (`470 nF` typ) ceramic decoupling capacitor as close as possible to `VDD` (Pin 2) and `GND` (Pin 1).
+* **I2C Bus:** Fixed address `0x76` (`1110110x`), max `400 kHz` SCL. Pinout: `1 = GND`, `2 = VDD`, `3 = SCL`, `4 = SDA`. Pixhawk 4 I2C lines already have `3.3 V` pull-ups (if adding external `10 kΩ` pull-ups on a breakout PCB, verify total bus pull-up impedance).
+* **Soldering & Waterproofing:** Use low-temperature no-clean solder paste (`230–240 °C`); do **not** clean with solvents or touch the protective gel. Seal the metal lid groove with a `1.8 ± 0.05 mm` ID × `0.8 ± 0.03 mm` CS O-ring inside a `3.07 ± 0.03 mm` housing bore.
+* **EMI Shielding (`02BA01` vs `02BA21`):** `MS583702BA01-50` is the **non-shielded** variant. TE Connectivity recommends mounting non-shielded units inside a **metal housing** (grounded penetrator/enclosure) and routing I2C away from ESC/thruster power wires to avoid electric-field noise.
+* **Depth Range & Pool Care:** Extended linear ADC range is `10–2000 mbar` (**~10 m max freshwater depth** at sea level; rated operating range `300–1200 mbar`; overpressure survival `10 bar`). The Telemetry tab flags a warning at `≥ 1900 mbar`. TE does not recommend continuous chlorinated swimming pool immersion — rinse with fresh water and dry daily after pool sessions.
 
 > **Spare Pixhawk 4 Boards:** Use [`firmware/ustall_overlay.params`](firmware/ustall_overlay.params) instead of `firmware/default.params` when configuring a freshly calibrated spare Pixhawk 4 so you do not overwrite its board-specific IMU/compass calibration offsets.
 
@@ -158,7 +169,7 @@ Place `can_bridge.lua` on the Pixhawk's micro-SD card at:
 
 Reboot the Pixhawk. Monitor the GCS (QGroundControl / Mission Planner) message window for:
 ```
-ROV CAN bridge v1.10 loaded
+ROV CAN bridge v1.11 loaded
 CAN bridge: driver ready on CAN1 (buffer 25)
 ```
 
@@ -179,10 +190,11 @@ All communication uses **11-bit standard CAN frames** at **125 kbps** between th
 | **Drive (Depth Hold)** | `110` | — | Empty (`0 B`) = Mode only; `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `ALT_HOLD` (mode `2`) for automatic depth + attitude hold; updates RC overrides when 6-byte payload is present and armed. |
 | **Parameter (Get/Set)** | `120` | `121` | Chunked (2–4 frames): `[(seq<<4)\|chunk, name_bytes]` + Execute `[(seq<<4)\|3, name_len]` (Get) or `[(seq<<4)\|3, name_len, save_flag, float32_le]` (Set) | `6 B`: `[seq, status, float32_le]` | Unified generic Get/Set for **any** ArduSub parameter (up to 16-char ASCII name) via `param:get` / `param:set` / `param:set_and_save`. Used for Speed Limit (`MOT_PWM_MIN/MAX`), Motor Config (`MOT_1..6_DIRECTION`, `SERVO1..6_FUNCTION`, blocked while armed), Axis Gains (`SCR_USER1..6`), PIDs (`ATC_*`, `PSC_D_*`), and arbitrary parameters from the Pixhawk Setup tab. Automatically refreshes bridge caches on write. Status: `1`=OK, `0`=NotFound, `2`=InvalidValue, `3`=WriteFailed, `4`=DisarmRequired, `5`=Incomplete. |
 | **Bench Motor Test** | `170` | `171` | `7 B`: `[M1..M6, dur_10ms]` | `[1]` = Done, `[0]` = Busy/Err | Temporarily switches to `MANUAL` (`19`), pulses selected motor PWM (respecting `SERVO1..6_FUNCTION` port mapping and `MOT_1..6_DIRECTION`) for `dur_10ms * 10 ms` (max `2000 ms`), then restores neutral (`1500 µs`) and prior arm/mode state. |
-| **IMU Stream Config (Get/Set)** | `180` | `181` | Empty (`0 B`) = Get; `2 B`: `[rate_hz, mask]` (`0..25 Hz`, `mask` bits: `0`=Att, `1`=Gyro, `2`=Accel) | `2 B`: `[rate_hz, mask]` | Configures periodic AHRS IMU telemetry streaming (`0 Hz` disables streaming; paused automatically during bench motor tests). |
+| **Telemetry Stream Config (Get/Set)** | `180` | `181` | Empty (`0 B`) = Get; `2 B`: `[rate_hz, mask]` (`0..25 Hz`, `mask` bits: `0`=Att, `1`=Gyro, `2`=Accel, `3`=Baro/Depth) | `2 B`: `[rate_hz, mask]` | Configures periodic AHRS IMU + Depth/Baro telemetry streaming (`0 Hz` disables streaming; paused automatically during bench motor tests). |
 | **IMU Attitude Stream** | — | `182` | *None* | `7 B`: `[roll_i16, pitch_i16, yaw_i16, status_u8]` (LE) | Periodic AHRS Euler angles in `deg * 100` (`0.01°` resolution); `status_u8` bit `0` = `ahrs:healthy()`. |
 | **IMU Gyro Stream** | — | `183` | *None* | `6 B`: `[gx_i16, gy_i16, gz_i16]` (LE) | Periodic AHRS angular rates in `deg/s * 100` (`0.01 °/s` resolution). |
 | **IMU Accel Stream** | — | `184` | *None* | `6 B`: `[ax_i16, ay_i16, az_i16]` (LE) | Periodic AHRS linear acceleration in `m/s² * 100` (`0.01 m/s²` resolution). |
+| **Baro / Depth Stream** | — | `185` | *None* | `7 B`: `[depth_cm_i16, press_dmbar_u16, temp_cC_i16, status_u8]` (LE) | Periodic MS5837-02BA01 depth (`cm`, positive downward), absolute pressure (`0.1 mbar`), water temperature (`0.01 °C`); `status_u8` bit `0` = `baro:healthy()`, bit `1` = near 2-bar ceiling (`≥ 1900 mbar`). |
 
 * **Stick & Motor Byte Encoding:** `0` -> `1100 µs` (full reverse), `127`/`128` -> `1500 µs` (neutral with deadband), `255` -> `1900 µs` (full forward).
 
@@ -209,8 +221,8 @@ All communication uses **11-bit standard CAN frames** at **125 kbps** between th
    * Click **Disarm Thrusters** immediately after surfacing or before handling the ROV.
 5. **Thruster Config & Bench Testing (Optional):**
    * Open the **Thruster Config** tab to pull/apply per-thruster directions (`MOT_1..6_DIRECTION`), ESC port mappings (`OUT1–OUT6`), and per-axis gains (`Forward/Lateral/Heave/Yaw/Pitch/Roll`), or enter a target PWM (`1100–1900 µs`, default `1560 µs`) and click **Test** on `M1`–`M6` to pulse individual thrusters for `1.5 s`.
-6. **Live AHRS IMU Telemetry (Optional):**
-   * Open the **Telemetry** tab to stream live Pixhawk AHRS **Attitude** (Roll/Pitch/Yaw), **Gyroscope** (X/Y/Z in `°/s`), **Accelerometer** (X/Y/Z + magnitude `|a|` in `m/s²` and `g`), and AHRS health status at `5–25 Hz` (default `10 Hz`). Streaming starts automatically when the tab is opened and pauses when switching away to conserve CAN bandwidth.
+6. **Live AHRS IMU & Depth Telemetry (Optional):**
+   * Open the **Telemetry** tab to stream live Pixhawk AHRS **Attitude** (Roll/Pitch/Yaw), **Gyroscope** (X/Y/Z in `°/s`), **Accelerometer** (X/Y/Z + magnitude `|a|` in `m/s²` and `g`), and **MS5837-02BA Depth / Pressure / Water Temperature** (with health & near-2-bar-limit warning) at `5–25 Hz` (default `10 Hz`). Streaming starts automatically when the tab is opened and pauses when switching away to conserve CAN bandwidth.
 
 ---
 
@@ -231,11 +243,11 @@ lua ROV/pixhawk/test_bench/test_can_bridge.lua
 ```
 
 ### Test Bench Files:
-* `test_bench/mock_ardupilot.lua`: Comprehensive mock of all ArduSub Lua runtime globals (`CAN`, `CANFrame`, `rc`, `SRV_Channels`, `arming`, `vehicle`, `ahrs`, `gcs`, `millis`, `param`).
-* `test_bench/test_can_bridge.lua`: Single-source-of-truth pure-Lua verification suite (34 end-to-end test cases covering protocol, safety, failsafes, motor tests, unified params, and IMU streaming).
+* `test_bench/mock_ardupilot.lua`: Comprehensive mock of all ArduSub Lua runtime globals (`CAN`, `CANFrame`, `rc`, `SRV_Channels`, `arming`, `vehicle`, `ahrs`, `baro`, `gcs`, `millis`, `param`).
+* `test_bench/test_can_bridge.lua`: Single-source-of-truth pure-Lua verification suite (35 end-to-end test cases covering protocol, safety, failsafes, motor tests, unified params, IMU, and MS5837-02BA depth streaming).
 * `test_bench/run_test_bench.py`: Thin Python `ctypes` launcher that executes `test_can_bridge.lua` directly via `lua55.dll`.
 
-### Verified Test Cases (34):
+### Verified Test Cases (35):
 1. **Health Ping (ID 40 -> 41):** Connection probe and live `[1, armed, mode]` telemetry.
 2. **Mode Switch with 0-Byte Drive Frame & Legacy ID Rejection:** Verifies 0-byte `ID 90/100/110` switches flight mode without overwriting RC overrides, and legacy IDs (`50`/`80`/`160`) are ignored.
 3. **Arm Thrusters (ID 60 -> 61):** Arming into default `STABILIZE` mode and actual mode reporting.
@@ -270,3 +282,4 @@ lua ROV/pixhawk/test_bench/test_can_bridge.lua
 32. **External GCS Arm Timer Reset:** Verifies arming externally from GCS cleanly initializes watchdog and heartbeat timers.
 33. **External GCS Disarm Cancels Active Motor Test:** Verifies external disarm mid-test neutralizes motor outputs, restores prior flight mode, and suppresses stale `ID 171`.
 34. **Health Ping Masking & Mode Restore During Disarmed Motor Test:** Verifies `ID 40` health pings during a disarmed bench test report `armed = 0` and prior mode (preventing GUI `IsArmed` desync), and `ID 70` mid-test disarm restores the prior flight mode.
+35. **MS5837-02BA Depth / Pressure / Temperature Telemetry Streaming (ID 185):** Verifies `mask` bit 3 (`8`), negative-altitude-to-positive-depth `int16` encoding, `0.1 mbar` `uint16` pressure encoding, `0.01 °C` temperature encoding, `baro:healthy()` status bit, and the `≥ 1900 mbar` near-2-bar-ceiling warning bit.

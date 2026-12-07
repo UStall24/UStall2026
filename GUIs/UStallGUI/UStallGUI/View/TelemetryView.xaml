@@ -59,6 +59,75 @@
             </Style.Triggers>
         </Style>
 
+        <Style x:Key="BaroBadgeStyle" TargetType="Border">
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="Padding" Value="8,3" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Background" Value="#FFE2E8F0" />
+            <Setter Property="BorderBrush" Value="#FF94A3B8" />
+            <Style.Triggers>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding HasBaro}" Value="True" />
+                        <Condition Binding="{Binding BaroHealthy}" Value="True" />
+                        <Condition Binding="{Binding BaroNearMaxRange}" Value="False" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Background" Value="#FFD4EDDA" />
+                    <Setter Property="BorderBrush" Value="#FF28A745" />
+                </MultiDataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding HasBaro}" Value="True" />
+                        <Condition Binding="{Binding BaroHealthy}" Value="True" />
+                        <Condition Binding="{Binding BaroNearMaxRange}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Background" Value="#FFF8D7DA" />
+                    <Setter Property="BorderBrush" Value="#FFDC3545" />
+                </MultiDataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding HasBaro}" Value="True" />
+                        <Condition Binding="{Binding BaroHealthy}" Value="False" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Background" Value="#FFFFF3CD" />
+                    <Setter Property="BorderBrush" Value="#FFFFC107" />
+                </MultiDataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="BaroBadgeTextStyle" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="#FF334155" />
+            <Style.Triggers>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding HasBaro}" Value="True" />
+                        <Condition Binding="{Binding BaroHealthy}" Value="True" />
+                        <Condition Binding="{Binding BaroNearMaxRange}" Value="False" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Foreground" Value="#FF155724" />
+                </MultiDataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding HasBaro}" Value="True" />
+                        <Condition Binding="{Binding BaroHealthy}" Value="True" />
+                        <Condition Binding="{Binding BaroNearMaxRange}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Foreground" Value="#FF721C24" />
+                </MultiDataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding HasBaro}" Value="True" />
+                        <Condition Binding="{Binding BaroHealthy}" Value="False" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Foreground" Value="#FF856404" />
+                </MultiDataTrigger>
+            </Style.Triggers>
+        </Style>
+
         <Style x:Key="MetricCardStyle" TargetType="Border">
             <Setter Property="Background" Value="#FFF8FAFC" />
             <Setter Property="BorderBrush" Value="#FFCBD5E1" />
@@ -208,6 +277,41 @@
                             <TextBlock Text="{Binding AccelNormText}" Style="{StaticResource MetricValueStyle}" FontSize="12" Margin="0" HorizontalAlignment="Right" />
                         </Grid>
                     </Border>
+                </StackPanel>
+            </GroupBox>
+
+            <!-- Depth & Pressure (MS5837-02BA01 External Sensor) -->
+            <GroupBox Header="Depth &amp; Pressure (MS5837-02BA)" Margin="0,0,0,6">
+                <StackPanel Margin="2">
+                    <Border Style="{StaticResource BaroBadgeStyle}" Margin="3,2,3,4">
+                        <TextBlock Text="{Binding BaroStatusText}" Style="{StaticResource BaroBadgeTextStyle}" />
+                    </Border>
+                    <UniformGrid Columns="3">
+                        <Border Style="{StaticResource MetricCardStyle}">
+                            <StackPanel>
+                                <TextBlock Text="DEPTH" Style="{StaticResource MetricLabelStyle}" />
+                                <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                    <TextBlock Text="{Binding DepthText}" Style="{StaticResource MetricValueStyle}" FontSize="13" />
+                                </Viewbox>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource MetricCardStyle}">
+                            <StackPanel>
+                                <TextBlock Text="PRESSURE" Style="{StaticResource MetricLabelStyle}" />
+                                <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                    <TextBlock Text="{Binding PressureText}" Style="{StaticResource MetricValueStyle}" FontSize="12" />
+                                </Viewbox>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource MetricCardStyle}">
+                            <StackPanel>
+                                <TextBlock Text="WATER TEMP" Style="{StaticResource MetricLabelStyle}" />
+                                <Viewbox Stretch="Uniform" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                                    <TextBlock Text="{Binding WaterTempText}" Style="{StaticResource MetricValueStyle}" FontSize="12" />
+                                </Viewbox>
+                            </StackPanel>
+                        </Border>
+                    </UniformGrid>
                 </StackPanel>
             </GroupBox>
 

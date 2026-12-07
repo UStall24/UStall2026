@@ -14,7 +14,7 @@ namespace UStallGUI.ViewModel
     {
         public static TelemetryViewModel? Instance { get; private set; }
 
-        private const byte ImuMaskAll = 7; // Attitude (1) | Gyro (2) | Accel (4)
+        private const byte ImuMaskAll = 15; // Attitude (1) | Gyro (2) | Accel (4) | Baro/Depth (8)
         private static readonly byte[] KeepAlivePayload = new byte[] { 2 }; // RX_HEALTH [2] refreshes bridge activity without echo
 
         private readonly UsbCANWrapper _can;
@@ -24,6 +24,7 @@ namespace UStallGUI.ViewModel
         private bool _attDirty;
         private bool _gyroDirty;
         private bool _accelDirty;
+        private bool _baroDirty;
 
         private bool _isTabVisible;
         private bool _userPaused;
@@ -45,6 +46,13 @@ namespace UStallGUI.ViewModel
         private double _accelX;
         private double _accelY;
         private double _accelZ;
+
+        private bool _hasBaro;
+        private bool _baroHealthy;
+        private bool _baroNearMaxRange;
+        private double _depthMeters;
+        private double _pressureMbar;
+        private double _waterTempC;
 
         private long _frameCount;
         private string _lastUpdateText = "Waiting for Pixhawk...";
@@ -134,6 +142,27 @@ namespace UStallGUI.ViewModel
             }
         }
 
+        public bool HasBaro { get { lock (_dataLock) return _hasBaro; } }
+        public bool BaroHealthy { get { lock (_dataLock) return _baroHealthy; } }
+        public bool BaroNearMaxRange { get { lock (_dataLock) return _baroNearMaxRange; } }
+
+        public string BaroStatusText
+        {
+            get
+            {
+                lock (_dataLock)
+                {
+                    if (!_hasBaro) return "NO BARO DATA";
+                    if (!_baroHealthy) return "DEPTH SENSOR UNHEALTHY";
+                    return _baroNearMaxRange ? "NEAR 2 BAR LIMIT (~10 m)" : "DEPTH SENSOR OK";
+                }
+            }
+        }
+
+        public string DepthText { get { lock (_dataLock) return _hasBaro ? $"{_depthMeters.ToString("0.00", CultureInfo.InvariantCulture)} m" : "--"; } }
+        public string PressureText { get { lock (_dataLock) return _hasBaro ? $"{_pressureMbar.ToString("0.0", CultureInfo.InvariantCulture)} mbar" : "--"; } }
+        public string WaterTempText { get { lock (_dataLock) return _hasBaro ? $"{_waterTempC.ToString("0.00", CultureInfo.InvariantCulture)} °C" : "--"; } }
+
         public long FrameCount { get { lock (_dataLock) return _frameCount; } }
         public string LastUpdateText { get { lock (_dataLock) return _lastUpdateText; } }
 
@@ -147,6 +176,7 @@ namespace UStallGUI.ViewModel
             _can.ImuAttitudeReceived += OnImuAttitudeReceived;
             _can.ImuGyroReceived += OnImuGyroReceived;
             _can.ImuAccelReceived += OnImuAccelReceived;
+            _can.BaroDepthReceived += OnBaroDepthReceived;
 
             var dispatcher = Application.Current?.Dispatcher;
             if (dispatcher != null)
@@ -182,18 +212,20 @@ namespace UStallGUI.ViewModel
 
         private void FlushPendingUiUpdates()
         {
-            bool att, gyro, accel;
+            bool att, gyro, accel, baro;
             lock (_dataLock)
             {
                 att = _attDirty;
                 gyro = _gyroDirty;
                 accel = _accelDirty;
+                baro = _baroDirty;
                 _attDirty = false;
                 _gyroDirty = false;
                 _accelDirty = false;
+                _baroDirty = false;
             }
 
-            if (!att && !gyro && !accel)
+            if (!att && !gyro && !accel && !baro)
                 return;
 
             if (att)
@@ -217,6 +249,16 @@ namespace UStallGUI.ViewModel
                 RaisePropertyChanged(nameof(AccelYText));
                 RaisePropertyChanged(nameof(AccelZText));
                 RaisePropertyChanged(nameof(AccelNormText));
+            }
+            if (baro)
+            {
+                RaisePropertyChanged(nameof(HasBaro));
+                RaisePropertyChanged(nameof(BaroHealthy));
+                RaisePropertyChanged(nameof(BaroNearMaxRange));
+                RaisePropertyChanged(nameof(BaroStatusText));
+                RaisePropertyChanged(nameof(DepthText));
+                RaisePropertyChanged(nameof(PressureText));
+                RaisePropertyChanged(nameof(WaterTempText));
             }
             RaisePropertyChanged(nameof(FrameCount));
             RaisePropertyChanged(nameof(LastUpdateText));
@@ -262,6 +304,22 @@ namespace UStallGUI.ViewModel
                 _frameCount++;
                 _lastUpdateText = DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
                 _accelDirty = true;
+            }
+        }
+
+        private void OnBaroDepthReceived(BaroDepthSample sample)
+        {
+            lock (_dataLock)
+            {
+                _hasBaro = true;
+                _depthMeters = sample.DepthMeters;
+                _pressureMbar = sample.PressureMbar;
+                _waterTempC = sample.TemperatureC;
+                _baroHealthy = sample.BaroHealthy;
+                _baroNearMaxRange = sample.NearMaxRange;
+                _frameCount++;
+                _lastUpdateText = DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
+                _baroDirty = true;
             }
         }
 

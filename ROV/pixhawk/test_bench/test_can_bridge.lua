@@ -810,6 +810,57 @@ run_case("Health Ping Masking & Mode Restore During Disarmed Motor Test", functi
     assert_eq(vehicle:get_mode(), 2, "Restored ALT_HOLD mode on ID 70 mid-test disarm")
 end)
 
+run_case("MS5837-02BA Depth / Pressure / Temp Telemetry Streaming (ID 185)", function()
+    local function read_i16(f, idx)
+        local v = f:data(idx) + f:data(idx + 1) * 256
+        if v >= 32768 then v = v - 65536 end
+        return v
+    end
+    local function read_u16(f, idx)
+        return f:data(idx) + f:data(idx + 1) * 256
+    end
+
+    -- Normal submerged reading: 2.45 m depth (alt = -2.45 m), 1253.6 mbar, 18.75 C, healthy
+    baro:set_state(-2.45, 125360.0, 18.75, true)
+    CAN.dev1:push_rx(180, {10, 8}) -- bit 3 = Baro/Depth only
+    update()
+
+    local f_cfg = table.remove(CAN.dev1.tx_queue, 1)
+    assert_true(f_cfg ~= nil and f_cfg:id_signed() == 181 and f_cfg:data(0) == 10 and f_cfg:data(1) == 8, "Config ACK [10, 8]")
+
+    local f_baro = table.remove(CAN.dev1.tx_queue, 1)
+    assert_true(f_baro ~= nil and f_baro:id_signed() == 185 and f_baro:dlc() == 7, "7-byte Baro/Depth frame")
+    assert_eq(read_i16(f_baro, 0), 245, "Depth +245 cm")
+    assert_eq(read_u16(f_baro, 2), 12536, "Pressure 1253.6 mbar")
+    assert_eq(read_i16(f_baro, 4), 1875, "Water temp 18.75 C")
+    assert_eq(f_baro:data(6), 1, "Healthy=1, NearMax=0")
+
+    -- Near MS5837-02BA 2-bar ceiling (>= 1900 mbar) and full mask=15
+    baro:set_state(-9.20, 191520.0, 15.20, true)
+    CAN.dev1:push_rx(180, {10, 15})
+    update()
+    local f_cfg2 = table.remove(CAN.dev1.tx_queue, 1)
+    assert_true(f_cfg2 ~= nil and f_cfg2:id_signed() == 181 and f_cfg2:data(1) == 15, "Config ACK mask=15")
+    assert_eq(#CAN.dev1.tx_queue, 4, "mask=15 emits Att+Gyro+Accel+Baro (4 frames)")
+    local f_baro2 = CAN.dev1.tx_queue[4]
+    assert_true(f_baro2 ~= nil and f_baro2:id_signed() == 185, "4th frame is ID 185")
+    assert_eq(read_i16(f_baro2, 0), 920, "Depth +920 cm")
+    assert_eq(read_u16(f_baro2, 2), 19152, "Pressure 1915.2 mbar")
+    assert_eq(f_baro2:data(6), 3, "Healthy=1 + NearMax=2 => status 3")
+
+    -- Unhealthy baro
+    CAN.dev1.tx_queue = {}
+    baro:set_state(0.0, 101325.0, 20.0, false)
+    mock.advance_time(100)
+    update()
+    local f_baro3 = CAN.dev1.tx_queue[4]
+    assert_true(f_baro3 ~= nil and f_baro3:id_signed() == 185 and f_baro3:data(6) == 0, "Unhealthy baro status=0")
+
+    -- Disable stream
+    CAN.dev1:push_rx(180, {0, 15})
+    update()
+end)
+
 print(string.rep("=", 72))
 print(string.format("Pure Lua Test Results: %d PASSED, %d FAILED", passed, failed))
 print(string.rep("=", 72))

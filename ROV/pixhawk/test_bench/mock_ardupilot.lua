@@ -288,6 +288,25 @@ ahrs = {
     end
 }
 
+-- Barometer / Depth Sensor Mock (MS5837-02BA01 external pressure sensor)
+baro = {
+    _altitude_m  = 0.0,       -- negative underwater in ArduSub
+    _pressure_pa = 101325.0,  -- 1013.25 mbar surface
+    _temp_c      = 20.0,
+    _healthy     = true,
+    get_altitude             = function(self) return self._altitude_m end,
+    get_pressure             = function(self) return self._pressure_pa end,
+    get_external_temperature = function(self) return self._temp_c end,
+    get_temperature          = function(self) return self._temp_c end,
+    healthy                  = function(self) return self._healthy end,
+    set_state                = function(self, altitude_m, pressure_pa, temp_c, healthy)
+        self._altitude_m  = altitude_m or 0.0
+        self._pressure_pa = pressure_pa or 101325.0
+        self._temp_c      = temp_c or 20.0
+        if healthy ~= nil then self._healthy = healthy end
+    end
+}
+
 -- Parameter Mock
 param = {
     params = {
@@ -381,6 +400,7 @@ function M.reset_state()
     vehicle._mode = 0
     vehicle.mode_change_allowed = true
     ahrs:set_state(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -9.81, true)
+    baro:set_state(0.0, 101325.0, 20.0, true)
     param.params["RCMAP_PITCH"]      = 1
     param.params["RCMAP_ROLL"]       = 2
     param.params["RCMAP_THROTTLE"]   = 3
