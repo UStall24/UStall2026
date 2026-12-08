@@ -288,21 +288,35 @@ ahrs = {
     end
 }
 
--- Barometer / Depth Sensor Mock (MS5837-02BA01 external pressure sensor)
+-- Barometer / Depth Sensor Mock (AP_Baro_Scripting external water baro)
 baro = {
-    _altitude_m  = 0.0,       -- negative underwater in ArduSub
-    _pressure_pa = 101325.0,  -- 1013.25 mbar surface
-    _temp_c      = 20.0,
-    _healthy     = true,
+    _altitude_m      = 0.0,       -- negative underwater in ArduSub
+    _pressure_pa     = 101325.0,  -- 1013.25 mbar surface
+    _temp_c          = 20.0,
+    _healthy         = true,
+    _ext_write_count = 0,
+    _last_ext_pa     = nil,
+    _last_ext_temp_c = nil,
     get_altitude             = function(self) return self._altitude_m end,
     get_pressure             = function(self) return self._pressure_pa end,
     get_external_temperature = function(self) return self._temp_c end,
     get_temperature          = function(self) return self._temp_c end,
     healthy                  = function(self) return self._healthy end,
+    handle_external_water    = function(self, pressure_pa, temp_c)
+        self._pressure_pa     = pressure_pa
+        self._temp_c          = temp_c
+        self._last_ext_pa     = pressure_pa
+        self._last_ext_temp_c = temp_c
+        self._ext_write_count = self._ext_write_count + 1
+        return true
+    end,
     set_state                = function(self, altitude_m, pressure_pa, temp_c, healthy)
-        self._altitude_m  = altitude_m or 0.0
-        self._pressure_pa = pressure_pa or 101325.0
-        self._temp_c      = temp_c or 20.0
+        self._altitude_m      = altitude_m or 0.0
+        self._pressure_pa     = pressure_pa or 101325.0
+        self._temp_c          = temp_c or 20.0
+        self._ext_write_count = 0
+        self._last_ext_pa     = nil
+        self._last_ext_temp_c = nil
         if healthy ~= nil then self._healthy = healthy end
     end
 }

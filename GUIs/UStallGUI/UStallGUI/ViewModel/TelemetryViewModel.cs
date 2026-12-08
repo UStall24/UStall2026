@@ -14,7 +14,7 @@ namespace UStallGUI.ViewModel
     {
         public static TelemetryViewModel? Instance { get; private set; }
 
-        private const byte ImuMaskAll = 15; // Attitude (1) | Gyro (2) | Accel (4) | Baro/Depth (8)
+        private const byte ImuMaskAll = 7; // Attitude (1) | Gyro (2) | Accel (4); ID 185 Baro/Depth is broadcast directly by Jetson
         private static readonly byte[] KeepAlivePayload = new byte[] { 2 }; // RX_HEALTH [2] refreshes bridge activity without echo
 
         private readonly UsbCANWrapper _can;

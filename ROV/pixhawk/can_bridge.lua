@@ -12,12 +12,12 @@
 --
 -- FLIGHT MODES (ArduSub):
 --   0  = STABILIZE (Attitude stabilization via IMU)
---   2  = ALT_HOLD  (Depth hold via external pressure sensor MS5837-02BA01)
+--   2  = ALT_HOLD  (Depth hold via Jetson MS5837-02BA01 -> CAN ID 185 -> AP_Baro)
 --   19 = MANUAL    (Direct open-loop manual thrust, no sensor feedback)
 -- ==============================================================================
 
 local SCRIPT_NAME    = "ROV CAN bridge"
-local SCRIPT_VERSION = "1.11"
+local SCRIPT_VERSION = "1.12"
 
 -- CAN Driver handles (lazy initialized in update loop to prevent boot race conditions)
 local can_dev1       = nil
@@ -44,6 +44,7 @@ local C = {
     RX_PARAM               = 120,
     RX_TEST_MOTOR          = 170,
     RX_IMU_CONFIG          = 180,
+    RX_BARO_DEPTH          = 185,   -- External MS5837-02BA01 depth/pressure from Jetson (does NOT count as topside activity)
 
     -- IDs sent to PC Topside GUI (Pixhawk -> GUI)
     TX_HEALTH              = 41,
@@ -55,7 +56,6 @@ local C = {
     TX_IMU_ATT             = 182,
     TX_IMU_GYRO            = 183,
     TX_IMU_ACCEL           = 184,
-    TX_BARO_DEPTH          = 185,
 
     -- Generic Parameter Protocol status codes (TX_PARAM byte 2)
     PARAM_NOT_FOUND        = 0,
@@ -70,11 +70,12 @@ local C = {
     HEALTH_GUI_PROBE       = 1,
     HEALTH_ROV_PING        = 2,
 
-    -- AHRS IMU & Depth/Baro Telemetry constants
-    IMU_MASK_ALL           = 15,    -- Bit 0=Att, 1=Gyro, 2=Accel, 3=Baro/Depth
+    -- AHRS IMU Telemetry constants
+    IMU_MASK_ALL           = 7,     -- Bit 0=Att, 1=Gyro, 2=Accel
     IMU_MAX_RATE_HZ        = 25,
     IMU_IDLE_TIMEOUT_MS    = 15000,
-    BARO_NEAR_MAX_MBAR     = 1900.0,-- MS5837-02BA extended ADC limit is 2000 mbar (~10 m depth)
+    BARO_MIN_DMBAR         = 1000,  -- 100.0 mbar physical lower sanity bound
+    BARO_MAX_DMBAR         = 30000, -- 3000.0 mbar physical upper sanity bound
     RAD_TO_DEG             = 57.29577951308232,
 
     -- Timing & Safety Limits
@@ -186,7 +187,6 @@ local imu = {
     buf_att     = {0, 0, 0, 0, 0, 0, 0}, -- [roll_i16, pitch_i16, yaw_i16, status_u8]
     buf_gyro    = {0, 0, 0, 0, 0, 0},    -- [gx_i16, gy_i16, gz_i16]
     buf_accel   = {0, 0, 0, 0, 0, 0},    -- [ax_i16, ay_i16, az_i16]
-    buf_baro    = {0, 0, 0, 0, 0, 0, 0}, -- [depth_cm_i16, press_dmbar_u16, temp_cC_i16, status_u8]
 }
 
 -- Load persisted per-axis gains from SCR_USER1..SCR_USER6 (stored as gain + 1 in 1..101; 0 = unset -> 100%)
@@ -690,21 +690,37 @@ function param_io.handle(data, dlc)
 end
 
 -- ==============================================================================
--- AHRS IMU & Baro/Depth Telemetry Streaming (Attitude, Gyro, Accel, Depth)
+-- External Water Barometer Ingestion from Jetson (CAN ID 185)
+-- ==============================================================================
+-- Payload (7 B LE): [depth_cm_i16, press_dmbar_u16, temp_cC_i16, status_u8]
+-- Pushes pressure (Pa) and temperature (C) into AP_Baro_Scripting (BARO_TYPE_WATER)
+-- so ArduSub EKF3 and native ALT_HOLD (mode 2) run directly on MS5837-02BA01 data.
+local function handle_baro_depth_frame(frame)
+    if frame:dlc() < 7 then return end
+    local status = frame:data(6)
+    if (status % 2) ~= 1 then return end -- ignore unhealthy sensor frames
+
+    local press_dmbar = frame:data(2) + frame:data(3) * 256
+    if press_dmbar < C.BARO_MIN_DMBAR or press_dmbar > C.BARO_MAX_DMBAR then
+        return
+    end
+
+    local temp_cc = frame:data(4) + frame:data(5) * 256
+    if temp_cc >= 32768 then temp_cc = temp_cc - 65536 end
+
+    if baro and baro.handle_external_water then
+        pcall(baro.handle_external_water, baro, press_dmbar * 10.0, temp_cc / 100.0)
+    end
+end
+
+-- ==============================================================================
+-- AHRS IMU Telemetry Streaming (Attitude, Gyro, Accel)
 -- ==============================================================================
 function imu.write_i16_le(buf, idx, val)
     if type(val) ~= "number" or val ~= val then val = 0 end
     local v = math.floor(val + (val >= 0 and 0.5 or -0.5))
     if v > 32767 then v = 32767 elseif v < -32768 then v = -32768 end
     if v < 0 then v = v + 65536 end
-    buf[idx]     = v % 256
-    buf[idx + 1] = math.floor(v / 256)
-end
-
-function imu.write_u16_le(buf, idx, val)
-    if type(val) ~= "number" or val ~= val then val = 0 end
-    local v = math.floor(val + 0.5)
-    if v > 65535 then v = 65535 elseif v < 0 then v = 0 end
     buf[idx]     = v % 256
     buf[idx + 1] = math.floor(v / 256)
 end
@@ -718,75 +734,55 @@ function imu.read_angle_deg(rad_fn, legacy_fn)
 end
 
 function imu.send_telemetry()
+    if not ahrs then return end
     local mask = imu.mask
 
-    if ahrs then
-        -- Attitude (ID 182): [roll_i16, pitch_i16, yaw_i16, status_u8] (deg * 100)
-        if (mask % 2) == 1 then
-            local roll_deg  = imu.read_angle_deg(ahrs.get_roll_rad, ahrs.get_roll)
-            local pitch_deg = imu.read_angle_deg(ahrs.get_pitch_rad, ahrs.get_pitch)
-            local yaw_deg   = imu.read_angle_deg(ahrs.get_yaw_rad, ahrs.get_yaw)
-            while yaw_deg > 180.0 do yaw_deg = yaw_deg - 360.0 end
-            while yaw_deg < -180.0 do yaw_deg = yaw_deg + 360.0 end
-            local healthy = ahrs.healthy and ahrs:healthy() or false
-            imu.write_i16_le(imu.buf_att, 1, roll_deg * 100.0)
-            imu.write_i16_le(imu.buf_att, 3, pitch_deg * 100.0)
-            imu.write_i16_le(imu.buf_att, 5, yaw_deg * 100.0)
-            imu.buf_att[7] = healthy and 1 or 0
-            send_can(C.TX_IMU_ATT, imu.buf_att)
-        end
+    -- Attitude (ID 182): [roll_i16, pitch_i16, yaw_i16, status_u8] (deg * 100)
+    if (mask % 2) == 1 then
+        local roll_deg  = imu.read_angle_deg(ahrs.get_roll_rad, ahrs.get_roll)
+        local pitch_deg = imu.read_angle_deg(ahrs.get_pitch_rad, ahrs.get_pitch)
+        local yaw_deg   = imu.read_angle_deg(ahrs.get_yaw_rad, ahrs.get_yaw)
+        while yaw_deg > 180.0 do yaw_deg = yaw_deg - 360.0 end
+        while yaw_deg < -180.0 do yaw_deg = yaw_deg + 360.0 end
+        local healthy = ahrs.healthy and ahrs:healthy() or false
+        imu.write_i16_le(imu.buf_att, 1, roll_deg * 100.0)
+        imu.write_i16_le(imu.buf_att, 3, pitch_deg * 100.0)
+        imu.write_i16_le(imu.buf_att, 5, yaw_deg * 100.0)
+        imu.buf_att[7] = healthy and 1 or 0
+        send_can(C.TX_IMU_ATT, imu.buf_att)
+    end
 
-        -- Gyroscope (ID 183): [gx_i16, gy_i16, gz_i16] (deg/s * 100)
-        if (math.floor(mask / 2) % 2) == 1 and ahrs.get_gyro then
-            local g = ahrs:get_gyro()
-            if g then
-                imu.write_i16_le(imu.buf_gyro, 1, g:x() * C.RAD_TO_DEG * 100.0)
-                imu.write_i16_le(imu.buf_gyro, 3, g:y() * C.RAD_TO_DEG * 100.0)
-                imu.write_i16_le(imu.buf_gyro, 5, g:z() * C.RAD_TO_DEG * 100.0)
-                send_can(C.TX_IMU_GYRO, imu.buf_gyro)
-            end
-        end
-
-        -- Accelerometer (ID 184): [ax_i16, ay_i16, az_i16] (m/s^2 * 100)
-        if (math.floor(mask / 4) % 2) == 1 and ahrs.get_accel then
-            local a = ahrs:get_accel()
-            if a then
-                imu.write_i16_le(imu.buf_accel, 1, a:x() * 100.0)
-                imu.write_i16_le(imu.buf_accel, 3, a:y() * 100.0)
-                imu.write_i16_le(imu.buf_accel, 5, a:z() * 100.0)
-                send_can(C.TX_IMU_ACCEL, imu.buf_accel)
-            end
+    -- Gyroscope (ID 183): [gx_i16, gy_i16, gz_i16] (deg/s * 100)
+    if (math.floor(mask / 2) % 2) == 1 and ahrs.get_gyro then
+        local g = ahrs:get_gyro()
+        if g then
+            imu.write_i16_le(imu.buf_gyro, 1, g:x() * C.RAD_TO_DEG * 100.0)
+            imu.write_i16_le(imu.buf_gyro, 3, g:y() * C.RAD_TO_DEG * 100.0)
+            imu.write_i16_le(imu.buf_gyro, 5, g:z() * C.RAD_TO_DEG * 100.0)
+            send_can(C.TX_IMU_GYRO, imu.buf_gyro)
         end
     end
 
-    -- Baro / Depth (ID 185): [depth_cm_i16, press_dmbar_u16, temp_cC_i16, status_u8]
-    -- status_u8: bit 0 = baro:healthy(), bit 1 = near MS5837-02BA 2-bar ceiling (>= 1900 mbar)
-    if (math.floor(mask / 8) % 2) == 1 and baro then
-        local alt_m = (baro.get_altitude and baro:get_altitude()) or 0.0
-        local press_pa = (baro.get_pressure and baro:get_pressure()) or 0.0
-        local temp_c = (baro.get_external_temperature and baro:get_external_temperature())
-                       or (baro.get_temperature and baro:get_temperature()) or 0.0
-        local healthy = baro.healthy and baro:healthy() or false
-        local press_mbar = (type(press_pa) == "number" and press_pa == press_pa) and (press_pa / 100.0) or 0.0
-        local depth_m = (type(alt_m) == "number" and alt_m == alt_m) and (-alt_m) or 0.0
-        local near_max = press_mbar >= C.BARO_NEAR_MAX_MBAR
-
-        imu.write_i16_le(imu.buf_baro, 1, depth_m * 100.0)
-        imu.write_u16_le(imu.buf_baro, 3, press_mbar * 10.0)
-        imu.write_i16_le(imu.buf_baro, 5, temp_c * 100.0)
-        imu.buf_baro[7] = (healthy and 1 or 0) + (near_max and 2 or 0)
-        send_can(C.TX_BARO_DEPTH, imu.buf_baro)
+    -- Accelerometer (ID 184): [ax_i16, ay_i16, az_i16] (m/s^2 * 100)
+    if (math.floor(mask / 4) % 2) == 1 and ahrs.get_accel then
+        local a = ahrs:get_accel()
+        if a then
+            imu.write_i16_le(imu.buf_accel, 1, a:x() * 100.0)
+            imu.write_i16_le(imu.buf_accel, 3, a:y() * 100.0)
+            imu.write_i16_le(imu.buf_accel, 5, a:z() * 100.0)
+            send_can(C.TX_IMU_ACCEL, imu.buf_accel)
+        end
     end
 end
 
--- Get/Set AHRS IMU & Depth telemetry stream config (ID 180 -> 181)
+-- Get/Set AHRS IMU telemetry stream config (ID 180 -> 181)
 function imu.handle_config(data, dlc, now)
     if dlc >= 1 then
         local rate = math.max(0, math.min(C.IMU_MAX_RATE_HZ, math.floor(data[1] or 0)))
         imu.rate_hz = rate
         imu.interval_ms = (rate > 0) and math.floor(1000 / rate) or 0
         if dlc >= 2 then
-            imu.mask = math.floor(data[2] or C.IMU_MASK_ALL) % 16
+            imu.mask = math.floor(data[2] or C.IMU_MASK_ALL) % 8
         end
         if imu.interval_ms > 0 then
             imu.last_tx_ms = (now >= imu.interval_ms) and (now - imu.interval_ms) or 0
@@ -807,6 +803,14 @@ local function handle_frame(frame, dev, now)
     end
 
     local rx_id = frame:id_signed()
+    -- Onboard Jetson MS5837-02BA01 depth/pressure broadcast (ID 185):
+    -- Handled BEFORE topside port latching / watchdog reset so onboard CAN traffic
+    -- never hijacks active_can_dev or masks a lost topside tether.
+    if rx_id == C.RX_BARO_DEPTH then
+        handle_baro_depth_frame(frame)
+        return
+    end
+
     if rx_id < 0 or rx_id > 0x7FF or not BRIDGE_RX_IDS[rx_id] then
         return
     end
