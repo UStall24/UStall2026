@@ -1,6 +1,6 @@
 # Pixhawk 4 Integration & ArduSub CAN Bridge
 
-This directory contains the translation layer, test bench, and configuration documentation for integrating the **Pixhawk 4** (running **ArduSub v4.7.2+**) with the UStall ROV topside control system over **CAN bus**.
+This directory contains the translation layer, test bench, and configuration documentation for integrating the **Pixhawk 4** (running **ArduSub v4.7.3+**) with the UStall ROV topside control system over **CAN bus**.
 
 ---
 
@@ -143,16 +143,14 @@ case SUB_FRAME_CUSTOM:
 ---
 
 ### Compilation & Flashing Steps:
-1. Clone ArduSub (v4.7.2 tag or ArduPilot master):
+1. Clone the UStall ArduSub fork (based on `Sub-4.7.3`):
    ```bash
-   git clone --recurse-submodules https://github.com/ArduPilot/ardupilot.git
-   cd ardupilot
-   git checkout Sub-4.7.2
+   git clone --recurse-submodules https://github.com/UStall24/ardusub.git
+   cd ardusub
    git submodule update --init --recursive
    ```
-2. Modify `libraries/AP_Motors/AP_Motors6DOF.cpp` with your desired `case SUB_FRAME_CUSTOM:` block.
-3. Apply the Lua External Water Barometer patch in [`firmware/ardusub_lua_baro_patch/PATCH_INSTRUCTIONS.md`](firmware/ardusub_lua_baro_patch/PATCH_INSTRUCTIONS.md) (`AP_Baro_Scripting` + `baro:handle_external_water` Lua binding) so `can_bridge.lua` can feed Jetson `ID 185` pressure/temperature into native ArduSub `ALT_HOLD` / EKF3.
-4. Configure and compile for Pixhawk 4:
+2. If building from upstream `Sub-4.7.3`, modify `libraries/AP_Motors/AP_Motors6DOF.cpp` with the `case SUB_FRAME_CUSTOM:` block above and apply the `AP_Baro_Scripting` Lua external water barometer backend (`baro:handle_external_water`, already committed on `UStall24/ardusub` `master`) so `can_bridge.lua` can feed Jetson `ID 185` pressure/temperature into native ArduSub `ALT_HOLD` / EKF3.
+3. Configure and compile for Pixhawk 4:
    ```bash
    ./waf configure --board Pixhawk4
    ./waf sub
