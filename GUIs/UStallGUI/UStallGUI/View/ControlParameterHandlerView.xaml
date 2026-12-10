@@ -34,22 +34,47 @@
             </Style.Triggers>
         </Style>
 
-        <Style x:Key="FwdRefSegmentStyle" TargetType="RadioButton" BasedOn="{StaticResource {x:Type ToggleButton}}">
+        <Style x:Key="FwdRefSegmentStyle" TargetType="RadioButton">
             <Setter Property="Height" Value="22" />
             <Setter Property="FontSize" Value="11" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Margin" Value="2,0" />
             <Setter Property="Padding" Value="6,0" />
+            <Setter Property="Cursor" Value="Hand" />
             <Setter Property="Background" Value="#FFF1F5F9" />
             <Setter Property="BorderBrush" Value="#FF94A3B8" />
             <Setter Property="Foreground" Value="#FF334155" />
-            <Style.Triggers>
-                <Trigger Property="IsChecked" Value="True">
-                    <Setter Property="Background" Value="#FF2B6CB0" />
-                    <Setter Property="BorderBrush" Value="#FF1E4E8C" />
-                    <Setter Property="Foreground" Value="White" />
-                </Trigger>
-            </Style.Triggers>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="3"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              RecognizesAccessKey="True" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsMouseOver" Value="True" />
+                                    <Condition Property="IsChecked" Value="False" />
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Bd" Property="Background" Value="#FFE2E8F0" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#FF64748B" />
+                            </MultiTrigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#FF2B6CB0" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#FF1E4E8C" />
+                                <Setter Property="Foreground" Value="White" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
     </UserControl.Resources>
 

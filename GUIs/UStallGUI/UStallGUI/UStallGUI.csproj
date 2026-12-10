@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
     <UseWPF>true</UseWPF>
     <TargetPlatformVersion>10.0.19041.0</TargetPlatformVersion>
+    <ApplicationIcon>ustall_logo.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

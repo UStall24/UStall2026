@@ -9,6 +9,7 @@
         d:DataContext="{d:DesignInstance Type=viewmodel:MainWindowViewModel}"
         mc:Ignorable="d"
         Title="UStall ROV Control Station"
+        Icon="pack://application:,,,/ustall_logo.png"
         MinHeight="600" MinWidth="900">
 
     <Window.InputBindings>
