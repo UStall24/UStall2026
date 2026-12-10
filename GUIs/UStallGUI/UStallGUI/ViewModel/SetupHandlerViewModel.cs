@@ -1,7 +1,11 @@
 using GalaSoft.MvvmLight;
 using GalaSoft.MvvmLight.Command;
+using Microsoft.Win32;
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -325,12 +329,47 @@ namespace UStallGUI.ViewModel
                 {
                     ReadParam_Command?.RaiseCanExecuteChanged();
                     WriteParam_Command?.RaiseCanExecuteChanged();
+                    DownloadParamsFile_Command?.RaiseCanExecuteChanged();
+                    UploadParamsFile_Command?.RaiseCanExecuteChanged();
                 }
             }
         }
 
+        private bool _isParamTransferProgressVisible;
+        public bool IsParamTransferProgressVisible
+        {
+            get => _isParamTransferProgressVisible;
+            private set => Set(ref _isParamTransferProgressVisible, value);
+        }
+
+        private int _paramTransferCurrent;
+        public int ParamTransferCurrent
+        {
+            get => _paramTransferCurrent;
+            private set => Set(ref _paramTransferCurrent, value);
+        }
+
+        private int _paramTransferTotal = 1;
+        public int ParamTransferTotal
+        {
+            get => _paramTransferTotal;
+            private set => Set(ref _paramTransferTotal, Math.Max(1, value));
+        }
+
+        private string _paramTransferStatusText = string.Empty;
+        public string ParamTransferStatusText
+        {
+            get => _paramTransferStatusText;
+            private set => Set(ref _paramTransferStatusText, value);
+        }
+
+        private CancellationTokenSource? _paramTransferCts;
+
         public RelayCommand ReadParam_Command { get; }
         public RelayCommand WriteParam_Command { get; }
+        public RelayCommand DownloadParamsFile_Command { get; }
+        public RelayCommand UploadParamsFile_Command { get; }
+        public RelayCommand CancelParamTransfer_Command { get; }
 
         #endregion Generic Parameter Change
 
@@ -475,6 +514,9 @@ namespace UStallGUI.ViewModel
 
             ReadParam_Command = new RelayCommand(() => _ = ReadParamFromPixhawkAsync(), () => ParamOp_Enabled);
             WriteParam_Command = new RelayCommand(() => _ = WriteParamToPixhawkAsync(), () => ParamOp_Enabled);
+            DownloadParamsFile_Command = new RelayCommand(() => _ = DownloadParamsFileAsync(), () => ParamOp_Enabled);
+            UploadParamsFile_Command = new RelayCommand(() => _ = UploadParamsFileAsync(), () => ParamOp_Enabled);
+            CancelParamTransfer_Command = new RelayCommand(CancelParamTransfer, () => _paramTransferCts != null);
         }
 
         public async Task SendHealthMessageAsync()
@@ -620,6 +662,7 @@ namespace UStallGUI.ViewModel
 
         public void DisconnectFromPixhawk()
         {
+            CancelParamTransfer();
             TelemetryViewModel.Instance?.StopStreamImmediate();
 
             if (can != null && can.IsOpen)
@@ -915,17 +958,9 @@ namespace UStallGUI.ViewModel
                     string mode = ParamSaveToFlash ? "saved to flash" : "RAM only";
                     MainWindowViewModel.Instance?.LogToControlBox($"Parameter {name} set to {confirmed} ({mode}).");
 
-                    // Keep matching PID UI fields in sync if the user edited a PID parameter directly
-                    foreach (var pid in _allPidParams)
-                    {
-                        if (string.Equals(pid.Name, name, StringComparison.OrdinalIgnoreCase))
-                        {
-                            pid.SetSyncedValue(res.Value);
-                            break;
-                        }
-                    }
+                    // Keep matching PID, Speed Limit, and Thruster Config UI fields in sync
+                    SyncSingleParamToLocalUi(name, res.Value);
 
-                    // Keep Speed Limit slider in sync if the user edited MOT_PWM_MIN / MOT_PWM_MAX directly
                     if (string.Equals(name, "MOT_PWM_MIN", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(name, "MOT_PWM_MAX", StringComparison.OrdinalIgnoreCase))
                     {
@@ -941,9 +976,6 @@ namespace UStallGUI.ViewModel
                             SyncSpeedLimitFromPixhawk(ComputeSpeedLimitPercent(minRes.Value, maxRes.Value));
                         }
                     }
-
-                    // Keep Thruster Config UI in sync if the user edited motor direction, ESC port, or axis gain params
-                    App.Instance?.ControlParameterHandlerViewModelGetter?.SyncParameterFromPixhawk(name, res.Value);
                 }
                 else
                 {
@@ -956,6 +988,406 @@ namespace UStallGUI.ViewModel
             }
             finally
             {
+                ParamOp_Enabled = true;
+            }
+        }
+
+        private void SyncSingleParamToLocalUi(string name, float value)
+        {
+            foreach (var pid in _allPidParams)
+            {
+                if (string.Equals(pid.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    pid.SetSyncedValue(value);
+                    break;
+                }
+            }
+
+            App.Instance?.ControlParameterHandlerViewModelGetter?.SyncParameterFromPixhawk(name, value);
+        }
+
+        private void CancelParamTransfer()
+        {
+            try
+            {
+                _paramTransferCts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Transfer already finished
+            }
+        }
+
+        private void UpdateParamTransferProgress(string verb, int current, int total)
+        {
+            int pct = total > 0 ? Math.Clamp((int)Math.Round((current * 100.0) / total), 0, 100) : 0;
+            ParamTransferCurrent = current;
+            ParamTransferStatusText = $"{verb}... {current} / {total} ({pct}%)";
+        }
+
+        public async Task DownloadParamsFileAsync()
+        {
+            if (can == null || !can.IsOpen)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox("Cannot download parameters: USB-CAN adapter not connected.");
+                return;
+            }
+
+            if (!ParamOp_Enabled)
+                return;
+
+            var catalog = PixhawkParamsFileHelper.LoadDefaultParameterCatalog();
+            if (catalog.Count == 0)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox("Cannot download parameters: embedded ArduSub parameter catalog is empty.");
+                return;
+            }
+
+            var dialog = new SaveFileDialog
+            {
+                Title = "Save Pixhawk Parameters",
+                Filter = "Pixhawk Parameter Files (*.params;*.param)|*.params;*.param|All Files (*.*)|*.*",
+                DefaultExt = ".params",
+                FileName = $"pixhawk_params_{DateTime.Now:yyyyMMdd_HHmmss}.params",
+                AddExtension = true
+            };
+            string? initialDir = PixhawkParamsFileHelper.TryFindFirmwareDirectory();
+            if (!string.IsNullOrEmpty(initialDir))
+                dialog.InitialDirectory = initialDir;
+
+            if (dialog.ShowDialog() != true)
+                return;
+
+            string filePath = dialog.FileName;
+            string fileName = Path.GetFileName(filePath);
+
+            ParamOp_Enabled = false;
+            var cts = new CancellationTokenSource();
+            _paramTransferCts = cts;
+            CancelParamTransfer_Command.RaiseCanExecuteChanged();
+
+            ParamTransferTotal = catalog.Count;
+            UpdateParamTransferProgress("Downloading parameters", 0, catalog.Count);
+            IsParamTransferProgressVisible = true;
+
+            var sw = Stopwatch.StartNew();
+            var downloaded = new List<PixhawkParamEntry>(catalog.Count);
+            int notFoundCount = 0;
+            int errorCount = 0;
+            int consecutiveLinkErrors = 0;
+            bool abortedOnLinkError = false;
+            const int maxConsecutiveLinkErrors = 5;
+            long lastUiUpdateMs = 0;
+
+            MainWindowViewModel.Instance?.LogToControlBox($"Downloading Pixhawk parameters ({catalog.Count} known ArduSub parameters)...");
+
+            try
+            {
+                for (int i = 0; i < catalog.Count; i++)
+                {
+                    cts.Token.ThrowIfCancellationRequested();
+
+                    var item = catalog[i];
+                    var res = await can.GetParamAsync(item.Name, 400, cts.Token);
+
+                    if (res.Ok)
+                    {
+                        consecutiveLinkErrors = 0;
+                        downloaded.Add(item with { Value = res.Value });
+                    }
+                    else if (res.Status == PixhawkParamStatus.NotFound)
+                    {
+                        consecutiveLinkErrors = 0;
+                        notFoundCount++;
+                    }
+                    else
+                    {
+                        errorCount++;
+                        consecutiveLinkErrors++;
+                        if (res.Status == PixhawkParamStatus.NotConnected || consecutiveLinkErrors >= maxConsecutiveLinkErrors)
+                        {
+                            abortedOnLinkError = true;
+                            break;
+                        }
+                    }
+
+                    int done = i + 1;
+                    long nowMs = sw.ElapsedMilliseconds;
+                    if (done == catalog.Count || nowMs - lastUiUpdateMs >= 40)
+                    {
+                        lastUiUpdateMs = nowMs;
+                        UpdateParamTransferProgress("Downloading parameters", done, catalog.Count);
+                    }
+                }
+
+                sw.Stop();
+
+                if (abortedOnLinkError)
+                {
+                    MainWindowViewModel.Instance?.LogToControlBox(
+                        $"Parameter download aborted after {downloaded.Count}/{catalog.Count} parameters (CAN link lost or Pixhawk stopped responding).");
+                    return;
+                }
+
+                if (downloaded.Count == 0)
+                {
+                    MainWindowViewModel.Instance?.LogToControlBox("Parameter download failed: no parameters were read from Pixhawk.");
+                    return;
+                }
+
+                PixhawkParamsFileHelper.WriteFile(
+                    filePath,
+                    downloaded,
+                    $"{downloaded.Count} parameters read from Pixhawk in {sw.Elapsed.TotalSeconds:0.1}s");
+
+                var details = new List<string>();
+                if (notFoundCount > 0)
+                    details.Add($"{notFoundCount} not present on board");
+                if (errorCount > 0)
+                    details.Add($"{errorCount} read error(s)");
+
+                string suffix = details.Count > 0 ? $" ({string.Join(", ", details)})" : string.Empty;
+                MainWindowViewModel.Instance?.LogToControlBox(
+                    $"Downloaded {downloaded.Count} parameters to '{fileName}' in {sw.Elapsed.TotalSeconds:0.1}s{suffix}.");
+            }
+            catch (OperationCanceledException)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox(
+                    $"Parameter download cancelled ({downloaded.Count}/{catalog.Count} read; no file written).");
+            }
+            catch (Exception ex)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox($"Download parameters error: {ex.Message}");
+            }
+            finally
+            {
+                IsParamTransferProgressVisible = false;
+                _paramTransferCts = null;
+                cts.Dispose();
+                CancelParamTransfer_Command.RaiseCanExecuteChanged();
+                ParamOp_Enabled = true;
+            }
+        }
+
+        public async Task UploadParamsFileAsync()
+        {
+            if (can == null || !can.IsOpen)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox("Cannot upload parameters: USB-CAN adapter not connected.");
+                return;
+            }
+
+            if (!ParamOp_Enabled)
+                return;
+
+            var dialog = new OpenFileDialog
+            {
+                Title = "Select Pixhawk Parameter File (.params)",
+                Filter = "Pixhawk Parameter Files (*.params;*.param)|*.params;*.param|All Files (*.*)|*.*",
+                CheckFileExists = true
+            };
+            string? initialDir = PixhawkParamsFileHelper.TryFindFirmwareDirectory();
+            if (!string.IsNullOrEmpty(initialDir))
+                dialog.InitialDirectory = initialDir;
+
+            if (dialog.ShowDialog() != true)
+                return;
+
+            string filePath = dialog.FileName;
+            string fileName = Path.GetFileName(filePath);
+
+            PixhawkParamsParseResult parsed;
+            try
+            {
+                parsed = PixhawkParamsFileHelper.ParseFile(filePath);
+            }
+            catch (Exception ex)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox($"Failed to read '{fileName}': {ex.Message}");
+                return;
+            }
+
+            const int maxLoggedWarnings = 5;
+            for (int i = 0; i < Math.Min(parsed.Warnings.Count, maxLoggedWarnings); i++)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox($"[{fileName}] {parsed.Warnings[i]}");
+            }
+            if (parsed.Warnings.Count > maxLoggedWarnings)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox(
+                    $"[{fileName}] ... and {parsed.Warnings.Count - maxLoggedWarnings} more parse warning(s).");
+            }
+
+            if (parsed.Entries.Count == 0)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox($"No valid parameters found in '{fileName}'.");
+                return;
+            }
+
+            bool saveToFlash = ParamSaveToFlash;
+            string modeText = saveToFlash ? "save to flash" : "RAM only";
+            MainWindowViewModel.Instance?.LogToControlBox(
+                $"Uploading {parsed.Entries.Count} parameter(s) from '{fileName}' ({modeText})...");
+            if (IsArmed)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox(
+                    "Note: Pixhawk is ARMED — safety-protected parameters (motors, servos, frame, orientation) will require disarming.");
+            }
+
+            ParamOp_Enabled = false;
+            var cts = new CancellationTokenSource();
+            _paramTransferCts = cts;
+            CancelParamTransfer_Command.RaiseCanExecuteChanged();
+
+            ParamTransferTotal = parsed.Entries.Count;
+            UpdateParamTransferProgress("Uploading parameters", 0, parsed.Entries.Count);
+            IsParamTransferProgressVisible = true;
+
+            var sw = Stopwatch.StartNew();
+            int appliedCount = 0;
+            int notFoundCount = 0;
+            int disarmRequiredCount = 0;
+            int failedCount = 0;
+            int consecutiveLinkErrors = 0;
+            bool abortedOnLinkError = false;
+            const int maxConsecutiveLinkErrors = 5;
+            long lastUiUpdateMs = 0;
+
+            float? updatedMotPwmMin = null;
+            float? updatedMotPwmMax = null;
+            var issueSamples = new List<string>();
+            const int maxIssueSamples = 6;
+
+            try
+            {
+                for (int i = 0; i < parsed.Entries.Count; i++)
+                {
+                    cts.Token.ThrowIfCancellationRequested();
+
+                    var entry = parsed.Entries[i];
+                    var res = await can.SetParamAsync(entry.Name, entry.Value, saveToFlash, 500, cts.Token);
+
+                    if (res.Ok)
+                    {
+                        consecutiveLinkErrors = 0;
+                        appliedCount++;
+
+                        SyncSingleParamToLocalUi(entry.Name, res.Value);
+
+                        if (string.Equals(entry.Name, "MOT_PWM_MIN", StringComparison.OrdinalIgnoreCase))
+                            updatedMotPwmMin = res.Value;
+                        else if (string.Equals(entry.Name, "MOT_PWM_MAX", StringComparison.OrdinalIgnoreCase))
+                            updatedMotPwmMax = res.Value;
+
+                        if (string.Equals((ParamNameText ?? string.Empty).Trim(), entry.Name, StringComparison.OrdinalIgnoreCase))
+                            ParamValueText = PidParameterItem.FormatFloat(res.Value);
+                    }
+                    else if (res.Status == PixhawkParamStatus.NotFound)
+                    {
+                        consecutiveLinkErrors = 0;
+                        notFoundCount++;
+                        if (issueSamples.Count < maxIssueSamples)
+                            issueSamples.Add($"{entry.Name} (not found)");
+                    }
+                    else if (res.Status == PixhawkParamStatus.DisarmRequired)
+                    {
+                        consecutiveLinkErrors = 0;
+                        disarmRequiredCount++;
+                        if (issueSamples.Count < maxIssueSamples)
+                            issueSamples.Add($"{entry.Name} (disarm required)");
+                    }
+                    else
+                    {
+                        failedCount++;
+                        if (issueSamples.Count < maxIssueSamples)
+                            issueSamples.Add($"{entry.Name} ({res.StatusMessage})");
+
+                        if (res.Status == PixhawkParamStatus.Timeout || res.Status == PixhawkParamStatus.NotConnected)
+                        {
+                            consecutiveLinkErrors++;
+                            if (res.Status == PixhawkParamStatus.NotConnected || consecutiveLinkErrors >= maxConsecutiveLinkErrors)
+                            {
+                                abortedOnLinkError = true;
+                                break;
+                            }
+                        }
+                        else
+                        {
+                            consecutiveLinkErrors = 0;
+                        }
+                    }
+
+                    int done = i + 1;
+                    long nowMs = sw.ElapsedMilliseconds;
+                    if (done == parsed.Entries.Count || nowMs - lastUiUpdateMs >= 40)
+                    {
+                        lastUiUpdateMs = nowMs;
+                        UpdateParamTransferProgress("Uploading parameters", done, parsed.Entries.Count);
+                    }
+                }
+
+                // Keep Speed Limit slider in sync if MOT_PWM_MIN or MOT_PWM_MAX were modified by the file
+                if (!abortedOnLinkError && (updatedMotPwmMin.HasValue || updatedMotPwmMax.HasValue))
+                {
+                    if (!updatedMotPwmMin.HasValue)
+                    {
+                        var minRes = await can.GetParamAsync("MOT_PWM_MIN", 400, cts.Token);
+                        if (minRes.Ok) updatedMotPwmMin = minRes.Value;
+                    }
+                    if (!updatedMotPwmMax.HasValue)
+                    {
+                        var maxRes = await can.GetParamAsync("MOT_PWM_MAX", 400, cts.Token);
+                        if (maxRes.Ok) updatedMotPwmMax = maxRes.Value;
+                    }
+                    if (updatedMotPwmMin.HasValue && updatedMotPwmMax.HasValue)
+                    {
+                        SyncSpeedLimitFromPixhawk(ComputeSpeedLimitPercent(updatedMotPwmMin.Value, updatedMotPwmMax.Value));
+                    }
+                }
+
+                sw.Stop();
+
+                if (abortedOnLinkError)
+                {
+                    MainWindowViewModel.Instance?.LogToControlBox(
+                        $"Parameter upload aborted after {appliedCount}/{parsed.Entries.Count} applied (CAN link lost or Pixhawk stopped responding).");
+                    return;
+                }
+
+                var issues = new List<string>();
+                if (disarmRequiredCount > 0)
+                    issues.Add($"{disarmRequiredCount} require disarm");
+                if (notFoundCount > 0)
+                    issues.Add($"{notFoundCount} not found");
+                if (failedCount > 0)
+                    issues.Add($"{failedCount} failed");
+
+                string issueSuffix = issues.Count > 0 ? $" — skipped/failed: {string.Join(", ", issues)}" : string.Empty;
+                MainWindowViewModel.Instance?.LogToControlBox(
+                    $"Uploaded {appliedCount}/{parsed.Entries.Count} parameter(s) from '{fileName}' ({modeText}) in {sw.Elapsed.TotalSeconds:0.1}s{issueSuffix}.");
+
+                if (issueSamples.Count > 0)
+                {
+                    int totalIssues = disarmRequiredCount + notFoundCount + failedCount;
+                    string more = totalIssues > issueSamples.Count ? $", ... (+{totalIssues - issueSamples.Count} more)" : string.Empty;
+                    MainWindowViewModel.Instance?.LogToControlBox($"Skipped/failed parameters: {string.Join(", ", issueSamples)}{more}.");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox(
+                    $"Parameter upload cancelled ({appliedCount}/{parsed.Entries.Count} already applied).");
+            }
+            catch (Exception ex)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox($"Upload parameters error: {ex.Message}");
+            }
+            finally
+            {
+                IsParamTransferProgressVisible = false;
+                _paramTransferCts = null;
+                cts.Dispose();
+                CancelParamTransfer_Command.RaiseCanExecuteChanged();
                 ParamOp_Enabled = true;
             }
         }

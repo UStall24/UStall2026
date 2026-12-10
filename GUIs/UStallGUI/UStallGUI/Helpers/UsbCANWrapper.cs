@@ -254,7 +254,8 @@ namespace UStallGUI.Helpers
             ushort recvId,
             byte[]? payload = null,
             int timeoutMs = 400,
-            Func<byte[], bool>? predicate = null)
+            Func<byte[], bool>? predicate = null,
+            CancellationToken cancellationToken = default)
         {
             if (!IsOpen)
                 return Array.Empty<byte>();
@@ -278,7 +279,7 @@ namespace UStallGUI.Helpers
                 if (!SendFrame(sendId, payload))
                     return Array.Empty<byte>();
 
-                return await tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs));
+                return await tcs.Task.WaitAsync(TimeSpan.FromMilliseconds(timeoutMs), cancellationToken);
             }
             catch (TimeoutException)
             {
@@ -310,22 +311,23 @@ namespace UStallGUI.Helpers
         /// <summary>
         /// Reads any ArduSub parameter by name (1..16 ASCII chars) over the unified CAN parameter protocol (ID 120 -> 121).
         /// </summary>
-        public Task<PixhawkParamResult> GetParamAsync(string paramName, int timeoutMs = 400) =>
-            ExecuteParamAsync(paramName, isSet: false, value: 0f, saveToFlash: false, timeoutMs);
+        public Task<PixhawkParamResult> GetParamAsync(string paramName, int timeoutMs = 400, CancellationToken cancellationToken = default) =>
+            ExecuteParamAsync(paramName, isSet: false, value: 0f, saveToFlash: false, timeoutMs, cancellationToken);
 
         /// <summary>
         /// Writes any ArduSub parameter by name (1..16 ASCII chars) over the unified CAN parameter protocol (ID 120 -> 121)
         /// and returns whether it succeeded along with the confirmed live value from Pixhawk.
         /// </summary>
-        public Task<PixhawkParamResult> SetParamAsync(string paramName, float value, bool saveToFlash = true, int timeoutMs = 400) =>
-            ExecuteParamAsync(paramName, isSet: true, value, saveToFlash, timeoutMs);
+        public Task<PixhawkParamResult> SetParamAsync(string paramName, float value, bool saveToFlash = true, int timeoutMs = 400, CancellationToken cancellationToken = default) =>
+            ExecuteParamAsync(paramName, isSet: true, value, saveToFlash, timeoutMs, cancellationToken);
 
         private async Task<PixhawkParamResult> ExecuteParamAsync(
             string paramName,
             bool isSet,
             float value,
             bool saveToFlash,
-            int timeoutMs)
+            int timeoutMs,
+            CancellationToken cancellationToken)
         {
             if (!IsOpen)
                 return new PixhawkParamResult(false, 0f, PixhawkParamStatus.NotConnected);
@@ -345,7 +347,7 @@ namespace UStallGUI.Helpers
 
             byte[] nameBytes = Encoding.ASCII.GetBytes(normalized);
 
-            await _paramLock.WaitAsync();
+            await _paramLock.WaitAsync(cancellationToken);
             try
             {
                 const int maxAttempts = 2;
@@ -353,6 +355,8 @@ namespace UStallGUI.Helpers
 
                 for (int attempt = 0; attempt < maxAttempts; attempt++)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+
                     if (!IsOpen)
                         return new PixhawkParamResult(false, 0f, PixhawkParamStatus.NotConnected);
 
@@ -393,7 +397,8 @@ namespace UStallGUI.Helpers
                         (ushort)ReceiveAddressesControlUnit.Param,
                         execFrame,
                         timeoutMs,
-                        data => data.Length >= 6 && data[0] == seq);
+                        data => data.Length >= 6 && data[0] == seq,
+                        cancellationToken);
 
                     if (resp.Length < 6)
                     {
@@ -414,7 +419,7 @@ namespace UStallGUI.Helpers
                     }
 
                     if (attempt + 1 < maxAttempts)
-                        await Task.Delay(20);
+                        await Task.Delay(20, cancellationToken);
                 }
 
                 return lastResult;

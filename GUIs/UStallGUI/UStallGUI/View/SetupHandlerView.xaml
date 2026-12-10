@@ -7,6 +7,7 @@
              mc:Ignorable="d"
              d:DesignHeight="650" d:DesignWidth="400" Background="White">
     <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
         <Style x:Key="ArmedBadgeStyle" TargetType="Border">
             <Setter Property="CornerRadius" Value="4" />
             <Setter Property="Padding" Value="8,3" />
@@ -144,6 +145,9 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
                 <Label Grid.Row="0" Grid.Column="0" Content="Parameter:" VerticalAlignment="Center" />
@@ -160,13 +164,45 @@
 
                 <CheckBox Grid.Row="2" Grid.Column="0" Margin="5,4" VerticalAlignment="Center"
                           Content="Save to Flash" IsChecked="{Binding ParamSaveToFlash, Mode=TwoWay}"
-                          ToolTip="When checked, persists the parameter to Pixhawk EEPROM/Flash across reboots. Uncheck for RAM-only test changes." />
+                          ToolTip="When checked, persists single writes and uploaded .params files to Pixhawk EEPROM/Flash across reboots. Uncheck for RAM-only test changes." />
                 <Button Grid.Row="2" Grid.Column="1" Margin="4" Height="24" Content="Read"
                         Command="{Binding ReadParam_Command}" IsEnabled="{Binding ParamOp_Enabled}"
                         ToolTip="Read the current value of this parameter from Pixhawk." />
                 <Button Grid.Row="2" Grid.Column="2" Margin="4" Height="24" Content="Write" FontWeight="SemiBold"
                         Command="{Binding WriteParam_Command}" IsEnabled="{Binding ParamOp_Enabled}"
                         ToolTip="Write this value to Pixhawk and verify the response." />
+
+                <Separator Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="3" Margin="4,4,4,2" />
+
+                <Label Grid.Row="4" Grid.Column="0" Content=".params File:" VerticalAlignment="Center" />
+                <Button Grid.Row="4" Grid.Column="1" Margin="4" Height="24" Content="Download All"
+                        Command="{Binding DownloadParamsFile_Command}" IsEnabled="{Binding ParamOp_Enabled}"
+                        ToolTip="Download all Pixhawk parameters over CAN and save them to a QGroundControl-compatible .params file." />
+                <Button Grid.Row="4" Grid.Column="2" Margin="4" Height="24" Content="Upload File"
+                        Command="{Binding UploadParamsFile_Command}" IsEnabled="{Binding ParamOp_Enabled}"
+                        ToolTip="Upload a full or partial (overlay) .params file to Pixhawk, modifying only the parameters present in the file." />
+
+                <!-- Progress bar: shown while a .params download or upload is in progress -->
+                <Grid Grid.Row="5" Grid.Column="0" Grid.ColumnSpan="3" Margin="4,2,4,4"
+                      Visibility="{Binding IsParamTransferProgressVisible, Converter={StaticResource BoolToVis}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Row="0" Grid.Column="0" VerticalAlignment="Center" FontSize="11"
+                               Foreground="#FF2D3748" TextTrimming="CharacterEllipsis"
+                               Text="{Binding ParamTransferStatusText}" />
+                    <Button Grid.Row="0" Grid.Column="1" Margin="6,0,0,2" Padding="8,1" Height="20" FontSize="11"
+                            Content="Cancel" Command="{Binding CancelParamTransfer_Command}" />
+                    <ProgressBar Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Height="12" Margin="0,2,0,0"
+                                 Minimum="0" Maximum="{Binding ParamTransferTotal, Mode=OneWay}"
+                                 Value="{Binding ParamTransferCurrent, Mode=OneWay}" />
+                </Grid>
             </Grid>
         </GroupBox>
 

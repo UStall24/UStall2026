@@ -19,6 +19,8 @@
 
   <ItemGroup>
     <None Include="..\.editorconfig" Link=".editorconfig" />
+    <EmbeddedResource Include="..\..\..\ROV\pixhawk\firmware\default.params" LogicalName="UStallGUI.Resources.default.params" Link="Resources\default.params" />
+    <EmbeddedResource Include="..\..\..\ROV\pixhawk\firmware\ustall_overlay.params" LogicalName="UStallGUI.Resources.ustall_overlay.params" Link="Resources\ustall_overlay.params" />
   </ItemGroup>
 
   <ItemGroup>
