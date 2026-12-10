@@ -15,6 +15,7 @@ namespace UStallGUI.ViewModel
         public static TelemetryViewModel? Instance { get; private set; }
 
         private const byte ImuMaskAll = 7; // Attitude (1) | Gyro (2) | Accel (4); ID 185 Baro/Depth is broadcast directly by Jetson
+        private const byte MaxRateHz = 50;
         private static readonly byte[] KeepAlivePayload = new byte[] { 2 }; // RX_HEALTH [2] refreshes bridge activity without echo
 
         private readonly UsbCANWrapper _can;
@@ -57,7 +58,7 @@ namespace UStallGUI.ViewModel
         private long _frameCount;
         private string _lastUpdateText = "Waiting for Pixhawk...";
 
-        public IReadOnlyList<byte> RateOptions { get; } = new byte[] { 5, 10, 15, 20, 25 };
+        public IReadOnlyList<byte> RateOptions { get; } = new byte[] { 5, 10, 15, 20, 25, 30, 40, 50 };
 
         public bool IsTabVisible => _isTabVisible;
 
@@ -90,7 +91,7 @@ namespace UStallGUI.ViewModel
             get => _selectedRateHz;
             set
             {
-                byte clamped = Math.Clamp(value, (byte)1, (byte)25);
+                byte clamped = Math.Clamp(value, (byte)1, MaxRateHz);
                 if (!Set(ref _selectedRateHz, clamped))
                     return;
 
@@ -182,7 +183,7 @@ namespace UStallGUI.ViewModel
             if (dispatcher != null)
             {
                 _uiRefreshTimer = new DispatcherTimer(
-                    TimeSpan.FromMilliseconds(50),
+                    TimeSpan.FromMilliseconds(20),
                     DispatcherPriority.Background,
                     (_, _) => FlushPendingUiUpdates(),
                     dispatcher);

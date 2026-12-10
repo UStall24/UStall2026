@@ -500,6 +500,23 @@ run_case("AHRS IMU Telemetry Streaming (ID 180 -> 181..184)", function()
     local ax, ay, az = string.unpack("<hhh", string.char(f_acc:data(0), f_acc:data(1), f_acc:data(2), f_acc:data(3), f_acc:data(4), f_acc:data(5)))
     assert_true(math.abs(az / 100.0 - (-9.81)) <= 0.02, "Accel Z decoded")
 
+    -- Verify max rate clamping at 50 Hz (20 ms interval)
+    CAN.dev1.tx_queue = {}
+    CAN.dev1:push_rx(180, {100, 1})
+    update()
+    local f_cfg50 = table.remove(CAN.dev1.tx_queue, 1)
+    assert_true(f_cfg50 ~= nil and f_cfg50:id_signed() == 181 and f_cfg50:data(0) == 50 and f_cfg50:data(1) == 1, "Config clamped to [50, 1]")
+    local f_att50_1 = table.remove(CAN.dev1.tx_queue, 1)
+    assert_true(f_att50_1 ~= nil and f_att50_1:id_signed() == 182, "Immediate 50 Hz attitude frame")
+    CAN.dev1.tx_queue = {}
+    mock.advance_time(10)
+    update()
+    assert_eq(#CAN.dev1.tx_queue, 0, "No 50 Hz frame at 10 ms")
+    mock.advance_time(10)
+    update()
+    local f_att50_2 = table.remove(CAN.dev1.tx_queue, 1)
+    assert_true(f_att50_2 ~= nil and f_att50_2:id_signed() == 182, "50 Hz attitude frame at 20 ms")
+
     -- Disable streaming
     CAN.dev1:push_rx(180, {0, 7})
     update()

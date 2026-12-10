@@ -72,7 +72,7 @@ local C = {
 
     -- AHRS IMU Telemetry constants
     IMU_MASK_ALL           = 7,     -- Bit 0=Att, 1=Gyro, 2=Accel
-    IMU_MAX_RATE_HZ        = 25,
+    IMU_MAX_RATE_HZ        = 50,
     IMU_IDLE_TIMEOUT_MS    = 15000,
     BARO_MIN_DMBAR         = 1000,  -- 100.0 mbar physical lower sanity bound
     BARO_MAX_DMBAR         = 30000, -- 3000.0 mbar physical upper sanity bound
