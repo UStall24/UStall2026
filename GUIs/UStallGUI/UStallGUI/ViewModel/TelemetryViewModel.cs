@@ -1,5 +1,5 @@
-using GalaSoft.MvvmLight;
-using GalaSoft.MvvmLight.Command;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -67,7 +67,7 @@ namespace UStallGUI.ViewModel
             get => _isStreaming;
             private set
             {
-                if (Set(ref _isStreaming, value))
+                if (SetProperty(ref _isStreaming, value))
                 {
                     if (value)
                     {
@@ -79,7 +79,7 @@ namespace UStallGUI.ViewModel
                         _uiRefreshTimer?.Stop();
                         _keepAliveTimer?.Stop();
                     }
-                    RaisePropertyChanged(nameof(StreamButtonText));
+                    OnPropertyChanged(nameof(StreamButtonText));
                 }
             }
         }
@@ -92,7 +92,7 @@ namespace UStallGUI.ViewModel
             set
             {
                 byte clamped = Math.Clamp(value, (byte)1, MaxRateHz);
-                if (!Set(ref _selectedRateHz, clamped))
+                if (!SetProperty(ref _selectedRateHz, clamped))
                     return;
 
                 if (IsStreaming)
@@ -231,38 +231,38 @@ namespace UStallGUI.ViewModel
 
             if (att)
             {
-                RaisePropertyChanged(nameof(HasAttitude));
-                RaisePropertyChanged(nameof(AhrsHealthy));
-                RaisePropertyChanged(nameof(AhrsStatusText));
-                RaisePropertyChanged(nameof(RollText));
-                RaisePropertyChanged(nameof(PitchText));
-                RaisePropertyChanged(nameof(YawText));
+                OnPropertyChanged(nameof(HasAttitude));
+                OnPropertyChanged(nameof(AhrsHealthy));
+                OnPropertyChanged(nameof(AhrsStatusText));
+                OnPropertyChanged(nameof(RollText));
+                OnPropertyChanged(nameof(PitchText));
+                OnPropertyChanged(nameof(YawText));
             }
             if (gyro)
             {
-                RaisePropertyChanged(nameof(GyroXText));
-                RaisePropertyChanged(nameof(GyroYText));
-                RaisePropertyChanged(nameof(GyroZText));
+                OnPropertyChanged(nameof(GyroXText));
+                OnPropertyChanged(nameof(GyroYText));
+                OnPropertyChanged(nameof(GyroZText));
             }
             if (accel)
             {
-                RaisePropertyChanged(nameof(AccelXText));
-                RaisePropertyChanged(nameof(AccelYText));
-                RaisePropertyChanged(nameof(AccelZText));
-                RaisePropertyChanged(nameof(AccelNormText));
+                OnPropertyChanged(nameof(AccelXText));
+                OnPropertyChanged(nameof(AccelYText));
+                OnPropertyChanged(nameof(AccelZText));
+                OnPropertyChanged(nameof(AccelNormText));
             }
             if (baro)
             {
-                RaisePropertyChanged(nameof(HasBaro));
-                RaisePropertyChanged(nameof(BaroHealthy));
-                RaisePropertyChanged(nameof(BaroNearMaxRange));
-                RaisePropertyChanged(nameof(BaroStatusText));
-                RaisePropertyChanged(nameof(DepthText));
-                RaisePropertyChanged(nameof(PressureText));
-                RaisePropertyChanged(nameof(WaterTempText));
+                OnPropertyChanged(nameof(HasBaro));
+                OnPropertyChanged(nameof(BaroHealthy));
+                OnPropertyChanged(nameof(BaroNearMaxRange));
+                OnPropertyChanged(nameof(BaroStatusText));
+                OnPropertyChanged(nameof(DepthText));
+                OnPropertyChanged(nameof(PressureText));
+                OnPropertyChanged(nameof(WaterTempText));
             }
-            RaisePropertyChanged(nameof(FrameCount));
-            RaisePropertyChanged(nameof(LastUpdateText));
+            OnPropertyChanged(nameof(FrameCount));
+            OnPropertyChanged(nameof(LastUpdateText));
         }
 
         private void OnImuAttitudeReceived(ImuAttitudeSample sample)

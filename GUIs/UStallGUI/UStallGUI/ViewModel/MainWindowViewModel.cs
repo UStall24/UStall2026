@@ -1,5 +1,5 @@
-using GalaSoft.MvvmLight;
-using GalaSoft.MvvmLight.Command;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using System;
 using System.Collections.Generic;
 using UStallGUI.Helpers;
@@ -81,31 +81,31 @@ namespace UStallGUI.ViewModel
         public string ConnectionStatusLCE
         {
             get => connectionStatusLCE;
-            private set => Set(ref connectionStatusLCE, value);
+            private set => SetProperty(ref connectionStatusLCE, value);
         }
 
         public string ConnectionStatusController
         {
             get => connectionStatusController;
-            set => Set(ref connectionStatusController, value);
+            set => SetProperty(ref connectionStatusController, value);
         }
 
         public string ControlBoxConsoleText
         {
             get => controlBoxConsoleText;
-            private set => Set(ref controlBoxConsoleText, value);
+            private set => SetProperty(ref controlBoxConsoleText, value);
         }
 
         public string SelectedGripper
         {
             get => selectedGripper;
-            set => Set(ref selectedGripper, value);
+            set => SetProperty(ref selectedGripper, value);
         }
 
         public string RPiTemperature
         {
             get => rpiTemperature;
-            set => Set(ref rpiTemperature, value);
+            set => SetProperty(ref rpiTemperature, value);
         }
 
         #endregion Public Properties
@@ -159,7 +159,7 @@ namespace UStallGUI.ViewModel
             KeyPressedCommand = new RelayCommand<string>(OnKeyPressed);
         }
 
-        public void OnKeyPressed(string key)
+        public void OnKeyPressed(string? key)
         {
             if (string.IsNullOrWhiteSpace(key))
                 return;

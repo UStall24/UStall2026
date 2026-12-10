@@ -1,5 +1,5 @@
-﻿using GalaSoft.MvvmLight;
-using GalaSoft.MvvmLight.Command;
+﻿using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using MjpegProcessor;
 using System;
 using System.Diagnostics;
@@ -38,7 +38,7 @@ namespace UStallGUI.ViewModel
         public BitmapImage CameraFrame1
         {
             get => _cameraFrame1;
-            set => Set(ref _cameraFrame1, value);
+            set => SetProperty(ref _cameraFrame1, value);
         }
 
         private BitmapImage _cameraFrame2;
@@ -46,7 +46,7 @@ namespace UStallGUI.ViewModel
         public BitmapImage CameraFrame2
         {
             get => _cameraFrame2;
-            set => Set(ref _cameraFrame2, value);
+            set => SetProperty(ref _cameraFrame2, value);
         }
 
         private BitmapImage _cameraFrame3;
@@ -54,7 +54,7 @@ namespace UStallGUI.ViewModel
         public BitmapImage CameraFrame3
         {
             get => _cameraFrame3;
-            set => Set(ref _cameraFrame3, value);
+            set => SetProperty(ref _cameraFrame3, value);
         }
 
         private bool _areAllLightsOn;
@@ -62,7 +62,7 @@ namespace UStallGUI.ViewModel
         public bool AreAllLightsOn
         {
             get => _areAllLightsOn;
-            set => Set(ref _areAllLightsOn, value);
+            set => SetProperty(ref _areAllLightsOn, value);
         }
 
         // --- Recording Properties & Fields ---
@@ -74,7 +74,7 @@ namespace UStallGUI.ViewModel
             set
             {
                 if (_isAutoRecordEnabled == value) return;
-                Set(ref _isAutoRecordEnabled, value);
+                SetProperty(ref _isAutoRecordEnabled, value);
                 if (value)
                 {
                     _ = HandleAutoRecordTurnedOnAsync();
@@ -87,7 +87,7 @@ namespace UStallGUI.ViewModel
         public bool IsRecording
         {
             get => _isRecording;
-            set => Set(ref _isRecording, value);
+            set => SetProperty(ref _isRecording, value);
         }
 
         private double _clipDurationMinutes = 2.0; // This value determines how much the videostream should be split into smaller clips. The default is 2 minutes, but it can be adjusted here or in the GUI.
@@ -95,7 +95,7 @@ namespace UStallGUI.ViewModel
         public double ClipDurationMinutes
         {
             get => _clipDurationMinutes;
-            set => Set(ref _clipDurationMinutes, value <= 0 ? 1.0 : value);
+            set => SetProperty(ref _clipDurationMinutes, value <= 0 ? 1.0 : value);
         }
 
         private bool _isInstallingFfmpeg;
@@ -347,7 +347,7 @@ namespace UStallGUI.ViewModel
                 Application.Current?.Dispatcher.BeginInvoke(() =>
                 {
                     _isAutoRecordEnabled = false;
-                    RaisePropertyChanged(nameof(IsAutoRecordEnabled));
+                    OnPropertyChanged(nameof(IsAutoRecordEnabled));
                 });
                 return;
             }
@@ -370,7 +370,7 @@ namespace UStallGUI.ViewModel
                 if (IsAutoRecordEnabled)
                 {
                     _isAutoRecordEnabled = false;
-                    RaisePropertyChanged(nameof(IsAutoRecordEnabled));
+                    OnPropertyChanged(nameof(IsAutoRecordEnabled));
                     LogSafe("Auto-Record disabled due to manual stop.");
                 }
 
@@ -879,7 +879,7 @@ namespace UStallGUI.ViewModel
         public string ScreenshotFolder
         {
             get => _screenshotFolder;
-            set => Set(ref _screenshotFolder, value);
+            set => SetProperty(ref _screenshotFolder, value);
         }
 
         private void TakeCamerasScreenshot()
@@ -928,7 +928,7 @@ namespace UStallGUI.ViewModel
         public int Rotation1
         {
             get => _rotation1;
-            set => Set(ref _rotation1, value);
+            set => SetProperty(ref _rotation1, value);
         }
 
         private int _rotation2;
@@ -936,7 +936,7 @@ namespace UStallGUI.ViewModel
         public int Rotation2
         {
             get => _rotation2;
-            set => Set(ref _rotation2, value);
+            set => SetProperty(ref _rotation2, value);
         }
 
         private int _rotation3;
@@ -944,7 +944,7 @@ namespace UStallGUI.ViewModel
         public int Rotation3
         {
             get => _rotation3;
-            set => Set(ref _rotation3, value);
+            set => SetProperty(ref _rotation3, value);
         }
 
         private void TurnCamera1()

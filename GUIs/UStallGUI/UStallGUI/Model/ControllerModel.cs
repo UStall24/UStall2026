@@ -1,4 +1,4 @@
-﻿using GalaSoft.MvvmLight;
+﻿using CommunityToolkit.Mvvm.ComponentModel;
 using SharpDX.XInput;
 using System;
 
@@ -31,7 +31,7 @@ namespace UStallGUI.Model
             }
             set
             {
-                Set(ref _controlStyle, value);
+                SetProperty(ref _controlStyle, value);
                 ConfigLoader.CurrentConfig.ControlStyle = _controlStyle;
                 ConfigLoader.UpdateConfigGUI();
             }
@@ -83,8 +83,6 @@ namespace UStallGUI.Model
 
         //public event Action L1Pressed;
         //public event Action R1Pressed;
-
-        public event Action ButtonAHeld, ButtonXHeld;
     
         public int UpDownOffset { get; set; } = 0;
 

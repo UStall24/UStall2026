@@ -1,5 +1,5 @@
-﻿using GalaSoft.MvvmLight;
-using GalaSoft.MvvmLight.Command;
+﻿using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using System;
 using System.Linq;
 using UStallGUI.Helpers;
@@ -60,7 +60,7 @@ namespace UStallGUI.ViewModel
         public int Servo01Position
         {
             get => _servo01Position;
-            set => Set(ref _servo01Position, value);
+            set => SetProperty(ref _servo01Position, value);
         }
 
     // NEU: Betriebsart aus Dropdown: 0 = Handbetrieb (Standard), 1 = Automatikbetrieb
@@ -71,9 +71,9 @@ namespace UStallGUI.ViewModel
             set
             {
                 int clamped = Math.Clamp(value, 0, 1);
-                if (Set(ref _servo01OperationModeIndex, clamped))
+                if (SetProperty(ref _servo01OperationModeIndex, clamped))
                 {
-                    RaisePropertyChanged(nameof(IsAutomaticMode));
+                    OnPropertyChanged(nameof(IsAutomaticMode));
 
                     // Sicherheithalt beim Umschalten (z.B. zurück in Handbetrieb)
                     if (_isMovingManually || _isMovingAutomatically)
@@ -99,7 +99,7 @@ namespace UStallGUI.ViewModel
             set
             {
                 int clamped = Math.Clamp(value, 0, 100);
-                if (Set(ref _servo01VelPct, clamped) && (_isMovingManually || _isMovingAutomatically))
+                if (SetProperty(ref _servo01VelPct, clamped) && (_isMovingManually || _isMovingAutomatically))
                 {
                     _lastManualVelPct = clamped;
                     SendGripper(GRIPPER_Servo01_ID_SEND, Servo01Position, MODE_MOVE);
@@ -115,7 +115,7 @@ namespace UStallGUI.ViewModel
             set
             {
                 int clamped = Math.Clamp(value, 0, 100);
-                if (Set(ref _servo01TorqueLimitOpenPct, clamped) && (_isMovingManually || _isMovingAutomatically))
+                if (SetProperty(ref _servo01TorqueLimitOpenPct, clamped) && (_isMovingManually || _isMovingAutomatically))
                 {
                     SendGripper(GRIPPER_Servo01_ID_SEND, Servo01Position, MODE_MOVE);
                 }
@@ -130,7 +130,7 @@ namespace UStallGUI.ViewModel
             set
             {
                 int clamped = Math.Clamp(value, 0, 100);
-                if (Set(ref _servo01TorqueLimitClosePct, clamped) && (_isMovingManually || _isMovingAutomatically))
+                if (SetProperty(ref _servo01TorqueLimitClosePct, clamped) && (_isMovingManually || _isMovingAutomatically))
                 {
                     SendGripper(GRIPPER_Servo01_ID_SEND, Servo01Position, MODE_MOVE);
                 }
@@ -143,7 +143,7 @@ namespace UStallGUI.ViewModel
         public int ActualServo01Position
         {
             get => _actualServo01Position;
-            set => Set(ref _actualServo01Position, value);
+            set => SetProperty(ref _actualServo01Position, value);
         }
 
         // Live-Anzeige der aktuellen Motorlast in % vom Maximaldrehmoment (aus Byte 2 von 0x4B1)
@@ -151,7 +151,7 @@ namespace UStallGUI.ViewModel
         public int ActualServo01TorquePct
         {
             get => _actualServo01TorquePct;
-            set => Set(ref _actualServo01TorquePct, value);
+            set => SetProperty(ref _actualServo01TorquePct, value);
         }
 
         // Statustext für die GUI (z. B. "OK" oder "Kraftlimit erreicht (...) eingefroren")
@@ -159,7 +159,7 @@ namespace UStallGUI.ViewModel
         public string Servo01StatusText
         {
             get => _servo01StatusText;
-            set => Set(ref _servo01StatusText, value);
+            set => SetProperty(ref _servo01StatusText, value);
         }
 
         public MechProAViewModel(UsbCANWrapper can)
@@ -232,7 +232,7 @@ namespace UStallGUI.ViewModel
 
         // ================= COMMAND LOGIC =================
 
-        private void ExecuteGripperCommand(string cmd)
+        private void ExecuteGripperCommand(string? cmd)
         {
             switch (cmd)
             {

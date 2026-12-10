@@ -1,5 +1,5 @@
-using GalaSoft.MvvmLight;
-using GalaSoft.MvvmLight.Command;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using Microsoft.Win32;
 using System;
 using System.Collections.Generic;
@@ -25,7 +25,7 @@ namespace UStallGUI.ViewModel
         public string ValueText
         {
             get => _valueText;
-            set => Set(ref _valueText, value);
+            set => SetProperty(ref _valueText, value);
         }
 
         public string ToolTipText =>
@@ -109,12 +109,12 @@ namespace UStallGUI.ViewModel
 
         private void NotifyActionBusyChanged()
         {
-            RaisePropertyChanged(nameof(CanConnect));
-            RaisePropertyChanged(nameof(CanArm));
-            RaisePropertyChanged(nameof(CanDisarm));
-            ConnectToPixhawk_Command?.RaiseCanExecuteChanged();
-            ArmThrusters_Command?.RaiseCanExecuteChanged();
-            DisarmThrusters_Command?.RaiseCanExecuteChanged();
+            OnPropertyChanged(nameof(CanConnect));
+            OnPropertyChanged(nameof(CanArm));
+            OnPropertyChanged(nameof(CanDisarm));
+            ConnectToPixhawk_Command?.NotifyCanExecuteChanged();
+            ArmThrusters_Command?.NotifyCanExecuteChanged();
+            DisarmThrusters_Command?.NotifyCanExecuteChanged();
         }
 
         private ConfigGUI currentConfig;
@@ -124,7 +124,7 @@ namespace UStallGUI.ViewModel
         public string ComPort
         {
             get => _comPort;
-            set => Set(ref _comPort, value);
+            set => SetProperty(ref _comPort, value);
         }
 
         public bool IsArmed
@@ -140,8 +140,8 @@ namespace UStallGUI.ViewModel
                 }
                 if (changed)
                 {
-                    RaisePropertyChanged(nameof(IsArmed));
-                    RaisePropertyChanged(nameof(ArmedStatusText));
+                    OnPropertyChanged(nameof(IsArmed));
+                    OnPropertyChanged(nameof(ArmedStatusText));
                 }
             }
         }
@@ -183,8 +183,8 @@ namespace UStallGUI.ViewModel
             {
                 void Notify()
                 {
-                    RaisePropertyChanged(nameof(IsArmed));
-                    RaisePropertyChanged(nameof(ArmedStatusText));
+                    OnPropertyChanged(nameof(IsArmed));
+                    OnPropertyChanged(nameof(ArmedStatusText));
                 }
 
                 var dispatcher = Application.Current?.Dispatcher;
@@ -203,8 +203,8 @@ namespace UStallGUI.ViewModel
             _selectedFlightMode = mode;
             currentConfig.FlightMode = mode;
             UpdateConfig();
-            RaisePropertyChanged(nameof(SelectedFlightMode));
-            RaisePropertyChanged(nameof(SelectedFlightModeIndex));
+            OnPropertyChanged(nameof(SelectedFlightMode));
+            OnPropertyChanged(nameof(SelectedFlightModeIndex));
         }
 
         /// <summary>
@@ -215,7 +215,7 @@ namespace UStallGUI.ViewModel
             get => _controlType;
             set
             {
-                if (!Set(ref _controlType, value))
+                if (!SetProperty(ref _controlType, value))
                     return;
 
                 if (ControllerHandlerViewModel.Instance != null)
@@ -231,7 +231,7 @@ namespace UStallGUI.ViewModel
             if (_controlType != targetIndex)
             {
                 _controlType = targetIndex;
-                RaisePropertyChanged(nameof(ControlType));
+                OnPropertyChanged(nameof(ControlType));
             }
         }
 
@@ -250,10 +250,10 @@ namespace UStallGUI.ViewModel
             get => _pidSync_Enabled;
             private set
             {
-                if (Set(ref _pidSync_Enabled, value))
+                if (SetProperty(ref _pidSync_Enabled, value))
                 {
-                    PullPids_Command?.RaiseCanExecuteChanged();
-                    ApplyPids_Command?.RaiseCanExecuteChanged();
+                    PullPids_Command?.NotifyCanExecuteChanged();
+                    ApplyPids_Command?.NotifyCanExecuteChanged();
                 }
             }
         }
@@ -302,21 +302,21 @@ namespace UStallGUI.ViewModel
         public string ParamNameText
         {
             get => _paramNameText;
-            set => Set(ref _paramNameText, value);
+            set => SetProperty(ref _paramNameText, value);
         }
 
         private string _paramValueText = string.Empty;
         public string ParamValueText
         {
             get => _paramValueText;
-            set => Set(ref _paramValueText, value);
+            set => SetProperty(ref _paramValueText, value);
         }
 
         private bool _paramSaveToFlash = true;
         public bool ParamSaveToFlash
         {
             get => _paramSaveToFlash;
-            set => Set(ref _paramSaveToFlash, value);
+            set => SetProperty(ref _paramSaveToFlash, value);
         }
 
         private bool _paramOp_Enabled = true;
@@ -325,12 +325,12 @@ namespace UStallGUI.ViewModel
             get => _paramOp_Enabled;
             private set
             {
-                if (Set(ref _paramOp_Enabled, value))
+                if (SetProperty(ref _paramOp_Enabled, value))
                 {
-                    ReadParam_Command?.RaiseCanExecuteChanged();
-                    WriteParam_Command?.RaiseCanExecuteChanged();
-                    DownloadParamsFile_Command?.RaiseCanExecuteChanged();
-                    UploadParamsFile_Command?.RaiseCanExecuteChanged();
+                    ReadParam_Command?.NotifyCanExecuteChanged();
+                    WriteParam_Command?.NotifyCanExecuteChanged();
+                    DownloadParamsFile_Command?.NotifyCanExecuteChanged();
+                    UploadParamsFile_Command?.NotifyCanExecuteChanged();
                 }
             }
         }
@@ -339,28 +339,28 @@ namespace UStallGUI.ViewModel
         public bool IsParamTransferProgressVisible
         {
             get => _isParamTransferProgressVisible;
-            private set => Set(ref _isParamTransferProgressVisible, value);
+            private set => SetProperty(ref _isParamTransferProgressVisible, value);
         }
 
         private int _paramTransferCurrent;
         public int ParamTransferCurrent
         {
             get => _paramTransferCurrent;
-            private set => Set(ref _paramTransferCurrent, value);
+            private set => SetProperty(ref _paramTransferCurrent, value);
         }
 
         private int _paramTransferTotal = 1;
         public int ParamTransferTotal
         {
             get => _paramTransferTotal;
-            private set => Set(ref _paramTransferTotal, Math.Max(1, value));
+            private set => SetProperty(ref _paramTransferTotal, Math.Max(1, value));
         }
 
         private string _paramTransferStatusText = string.Empty;
         public string ParamTransferStatusText
         {
             get => _paramTransferStatusText;
-            private set => Set(ref _paramTransferStatusText, value);
+            private set => SetProperty(ref _paramTransferStatusText, value);
         }
 
         private CancellationTokenSource? _paramTransferCts;
@@ -382,12 +382,12 @@ namespace UStallGUI.ViewModel
             get => _selectedFlightMode;
             set
             {
-                if (!Set(ref _selectedFlightMode, value))
+                if (!SetProperty(ref _selectedFlightMode, value))
                     return;
 
                 currentConfig.FlightMode = value;
                 UpdateConfig();
-                RaisePropertyChanged(nameof(SelectedFlightModeIndex));
+                OnPropertyChanged(nameof(SelectedFlightModeIndex));
 
                 string modeMessage = value switch
                 {
@@ -421,7 +421,7 @@ namespace UStallGUI.ViewModel
             set
             {
                 int clamped = Math.Clamp(value, 0, 100);
-                if (!Set(ref _maxThrusterSpeedPercent, clamped))
+                if (!SetProperty(ref _maxThrusterSpeedPercent, clamped))
                     return;
 
                 currentConfig.MaxThrusterSpeedPercent = clamped;
@@ -443,7 +443,7 @@ namespace UStallGUI.ViewModel
             _maxThrusterSpeedPercent = clamped;
             currentConfig.MaxThrusterSpeedPercent = clamped;
             UpdateConfig();
-            RaisePropertyChanged(nameof(MaxThrusterSpeedPercent));
+            OnPropertyChanged(nameof(MaxThrusterSpeedPercent));
         }
 
         private async Task DebouncedSendSpeedLimitAsync(int percent)
@@ -1064,7 +1064,7 @@ namespace UStallGUI.ViewModel
             ParamOp_Enabled = false;
             var cts = new CancellationTokenSource();
             _paramTransferCts = cts;
-            CancelParamTransfer_Command.RaiseCanExecuteChanged();
+            CancelParamTransfer_Command.NotifyCanExecuteChanged();
 
             ParamTransferTotal = catalog.Count;
             UpdateParamTransferProgress("Downloading parameters", 0, catalog.Count);
@@ -1164,7 +1164,7 @@ namespace UStallGUI.ViewModel
                 IsParamTransferProgressVisible = false;
                 _paramTransferCts = null;
                 cts.Dispose();
-                CancelParamTransfer_Command.RaiseCanExecuteChanged();
+                CancelParamTransfer_Command.NotifyCanExecuteChanged();
                 ParamOp_Enabled = true;
             }
         }
@@ -1237,7 +1237,7 @@ namespace UStallGUI.ViewModel
             ParamOp_Enabled = false;
             var cts = new CancellationTokenSource();
             _paramTransferCts = cts;
-            CancelParamTransfer_Command.RaiseCanExecuteChanged();
+            CancelParamTransfer_Command.NotifyCanExecuteChanged();
 
             ParamTransferTotal = parsed.Entries.Count;
             UpdateParamTransferProgress("Uploading parameters", 0, parsed.Entries.Count);
@@ -1387,7 +1387,7 @@ namespace UStallGUI.ViewModel
                 IsParamTransferProgressVisible = false;
                 _paramTransferCts = null;
                 cts.Dispose();
-                CancelParamTransfer_Command.RaiseCanExecuteChanged();
+                CancelParamTransfer_Command.NotifyCanExecuteChanged();
                 ParamOp_Enabled = true;
             }
         }

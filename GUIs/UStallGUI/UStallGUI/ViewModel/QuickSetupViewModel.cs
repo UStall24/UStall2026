@@ -1,5 +1,5 @@
-using GalaSoft.MvvmLight;
-using GalaSoft.MvvmLight.CommandWpf;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using System.ComponentModel;
 
 namespace UStallGUI.ViewModel
@@ -71,25 +71,25 @@ namespace UStallGUI.ViewModel
             switch (e.PropertyName)
             {
                 case nameof(SetupHandlerViewModel.IsArmed):
-                    RaisePropertyChanged(nameof(IsArmed));
+                    OnPropertyChanged(nameof(IsArmed));
                     break;
                 case nameof(SetupHandlerViewModel.ArmedStatusText):
-                    RaisePropertyChanged(nameof(ArmedStatusText));
+                    OnPropertyChanged(nameof(ArmedStatusText));
                     break;
                 case nameof(SetupHandlerViewModel.SelectedFlightModeIndex):
-                    RaisePropertyChanged(nameof(SelectedFlightModeIndex));
+                    OnPropertyChanged(nameof(SelectedFlightModeIndex));
                     break;
                 case nameof(SetupHandlerViewModel.MaxThrusterSpeedPercent):
-                    RaisePropertyChanged(nameof(MaxThrusterSpeedPercent));
+                    OnPropertyChanged(nameof(MaxThrusterSpeedPercent));
                     break;
                 case nameof(SetupHandlerViewModel.CanConnect):
-                    ConnectToPixhawk_Command.RaiseCanExecuteChanged();
+                    ConnectToPixhawk_Command.NotifyCanExecuteChanged();
                     break;
                 case nameof(SetupHandlerViewModel.CanArm):
-                    ArmThrusters_Command.RaiseCanExecuteChanged();
+                    ArmThrusters_Command.NotifyCanExecuteChanged();
                     break;
                 case nameof(SetupHandlerViewModel.CanDisarm):
-                    DisarmThrusters_Command.RaiseCanExecuteChanged();
+                    DisarmThrusters_Command.NotifyCanExecuteChanged();
                     break;
             }
         }

@@ -1,5 +1,5 @@
-using GalaSoft.MvvmLight;
-using GalaSoft.MvvmLight.Command;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using SharpDX.XInput;
 using System;
 using System.Collections.Generic;
@@ -67,7 +67,7 @@ namespace UStallGUI.ViewModel
             get => sendControllerValues;
             set
             {
-                if (Set(ref sendControllerValues, value))
+                if (SetProperty(ref sendControllerValues, value))
                 {
                     SetupHandlerViewModel.Instance?.NotifyControllerSendStateChanged(value);
                 }
@@ -136,7 +136,7 @@ namespace UStallGUI.ViewModel
                     CurrentControllerModel.Controller = null;
                 }
                 CurrentControllerModel.ResetInputs();
-                RaisePropertyChanged(nameof(CurrentControllerModel));
+                OnPropertyChanged(nameof(CurrentControllerModel));
 
                 MainWindowViewModel.Instance?.LogToControlBox("No controller detected. Please connect a controller and try again.");
                 if (MainWindowViewModel.Instance != null)
@@ -154,7 +154,7 @@ namespace UStallGUI.ViewModel
             }
 
             CurrentControllerModel.UpdateControllerValues(connectedController);
-            RaisePropertyChanged(nameof(CurrentControllerModel));
+            OnPropertyChanged(nameof(CurrentControllerModel));
 
             EnsurePollingStarted();
 
@@ -209,7 +209,7 @@ namespace UStallGUI.ViewModel
                             if (cleared)
                             {
                                 CurrentControllerModel.ResetInputs();
-                                RaisePropertyChanged(nameof(CurrentControllerModel));
+                                OnPropertyChanged(nameof(CurrentControllerModel));
 
                                 MainWindowViewModel.Instance?.LogToControlBox("Controller disconnected. Reconnect the controller and click 'Connect to Controller' to retry.");
                                 if (MainWindowViewModel.Instance != null)
@@ -229,7 +229,7 @@ namespace UStallGUI.ViewModel
                         SendDriveFrameIfReady();
                     }
 
-                    RaisePropertyChanged(nameof(CurrentControllerModel));
+                    OnPropertyChanged(nameof(CurrentControllerModel));
                     await Task.Delay(delayMs);
                 }
             }
@@ -351,7 +351,7 @@ namespace UStallGUI.ViewModel
             get => enableKeyboardInput;
             set
             {
-                if (Set(ref enableKeyboardInput, value))
+                if (SetProperty(ref enableKeyboardInput, value))
                 {
                     // Start the polling loop if keyboard is enabled; stop if nothing is active
                     if (enableKeyboardInput)
@@ -387,7 +387,7 @@ namespace UStallGUI.ViewModel
         public int SelectedIndex
         {
             get => selectedIndex;
-            set => Set(ref selectedIndex, value);
+            set => SetProperty(ref selectedIndex, value);
         }
     }
 }

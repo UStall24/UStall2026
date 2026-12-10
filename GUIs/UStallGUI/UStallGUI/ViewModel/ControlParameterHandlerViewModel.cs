@@ -1,5 +1,5 @@
-using GalaSoft.MvvmLight;
-using GalaSoft.MvvmLight.Command;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -18,7 +18,7 @@ namespace UStallGUI.ViewModel
         public int SelectedPortIndex
         {
             get => _selectedPortIndex;
-            set => Set(ref _selectedPortIndex, Math.Clamp(value, 0, 5));
+            set => SetProperty(ref _selectedPortIndex, Math.Clamp(value, 0, 5));
         }
 
         private bool _isReversed;
@@ -27,8 +27,8 @@ namespace UStallGUI.ViewModel
             get => _isReversed;
             set
             {
-                if (Set(ref _isReversed, value))
-                    RaisePropertyChanged(nameof(DirectionLabel));
+                if (SetProperty(ref _isReversed, value))
+                    OnPropertyChanged(nameof(DirectionLabel));
             }
         }
 
@@ -113,11 +113,11 @@ namespace UStallGUI.ViewModel
 
         private void RaiseForwardReferencePropertiesChanged()
         {
-            RaisePropertyChanged(nameof(SelectedForwardReferenceIndex));
-            RaisePropertyChanged(nameof(IsForwardM6));
-            RaisePropertyChanged(nameof(IsForwardM2));
-            RaisePropertyChanged(nameof(IsForwardM4));
-            RaisePropertyChanged(nameof(ActiveForwardReferenceLabel));
+            OnPropertyChanged(nameof(SelectedForwardReferenceIndex));
+            OnPropertyChanged(nameof(IsForwardM6));
+            OnPropertyChanged(nameof(IsForwardM2));
+            OnPropertyChanged(nameof(IsForwardM4));
+            OnPropertyChanged(nameof(ActiveForwardReferenceLabel));
         }
 
         public ObservableCollection<ThrusterConfigItem> Thrusters { get; } = new()
@@ -132,22 +132,22 @@ namespace UStallGUI.ViewModel
 
         // --- Per-Axis Gains (0..100%) ---
         private int _gainForward = 100;
-        public int GainForward { get => _gainForward; set => Set(ref _gainForward, Math.Clamp(value, 0, 100)); }
+        public int GainForward { get => _gainForward; set => SetProperty(ref _gainForward, Math.Clamp(value, 0, 100)); }
 
         private int _gainLateral = 100;
-        public int GainLateral { get => _gainLateral; set => Set(ref _gainLateral, Math.Clamp(value, 0, 100)); }
+        public int GainLateral { get => _gainLateral; set => SetProperty(ref _gainLateral, Math.Clamp(value, 0, 100)); }
 
         private int _gainHeave = 100;
-        public int GainHeave { get => _gainHeave; set => Set(ref _gainHeave, Math.Clamp(value, 0, 100)); }
+        public int GainHeave { get => _gainHeave; set => SetProperty(ref _gainHeave, Math.Clamp(value, 0, 100)); }
 
         private int _gainYaw = 100;
-        public int GainYaw { get => _gainYaw; set => Set(ref _gainYaw, Math.Clamp(value, 0, 100)); }
+        public int GainYaw { get => _gainYaw; set => SetProperty(ref _gainYaw, Math.Clamp(value, 0, 100)); }
 
         private int _gainPitch = 100;
-        public int GainPitch { get => _gainPitch; set => Set(ref _gainPitch, Math.Clamp(value, 0, 100)); }
+        public int GainPitch { get => _gainPitch; set => SetProperty(ref _gainPitch, Math.Clamp(value, 0, 100)); }
 
         private int _gainRoll = 100;
-        public int GainRoll { get => _gainRoll; set => Set(ref _gainRoll, Math.Clamp(value, 0, 100)); }
+        public int GainRoll { get => _gainRoll; set => SetProperty(ref _gainRoll, Math.Clamp(value, 0, 100)); }
 
         // --- Busy Flags ---
         private bool _testMotor_Enabled = true;
@@ -156,8 +156,8 @@ namespace UStallGUI.ViewModel
             get => _testMotor_Enabled;
             set
             {
-                if (Set(ref _testMotor_Enabled, value))
-                    TestMotor.RaiseCanExecuteChanged();
+                if (SetProperty(ref _testMotor_Enabled, value))
+                    TestMotor.NotifyCanExecuteChanged();
             }
         }
 
@@ -167,10 +167,10 @@ namespace UStallGUI.ViewModel
             get => _configSync_Enabled;
             set
             {
-                if (Set(ref _configSync_Enabled, value))
+                if (SetProperty(ref _configSync_Enabled, value))
                 {
-                    PullFromPixhawk_Command.RaiseCanExecuteChanged();
-                    ApplyToPixhawk_Command.RaiseCanExecuteChanged();
+                    PullFromPixhawk_Command.NotifyCanExecuteChanged();
+                    ApplyToPixhawk_Command.NotifyCanExecuteChanged();
                 }
             }
         }
@@ -180,7 +180,7 @@ namespace UStallGUI.ViewModel
         public int TestThrust
         {
             get => _testThrust;
-            set => Set(ref _testThrust, Math.Clamp(value, 1100, 1900));
+            set => SetProperty(ref _testThrust, Math.Clamp(value, 1100, 1900));
         }
 
         // --- Commands ---
@@ -280,7 +280,7 @@ namespace UStallGUI.ViewModel
             return result;
         }
 
-        public async Task TestMotorCommandAsync(object motorIndexStr)
+        public async Task TestMotorCommandAsync(object? motorIndexStr)
         {
             if (motorIndexStr == null || !int.TryParse(motorIndexStr.ToString(), out int motorIndex))
                 return;
