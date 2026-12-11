@@ -169,7 +169,7 @@ namespace UStallGUI.ViewModel
 
         //    if (!keyToGripperMap.TryGetValue(key, out var assignment))
         //    {
-        //        // Unknown key – silently ignore or log if you want.
+        //        // Unknown key - silently ignore or log if you want.
         //        return;
         //    }
 

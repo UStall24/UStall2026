@@ -80,24 +80,21 @@ Set the following parameters using **QGroundControl** or **Mission Planner**:
 * `RC1_DZ`..`RC6_DZ` = `10` (Tight deadband since `can_bridge.lua` already applies a center deadband; keeps low-gain control and auto-surface heave responsive)
 
 ### Board Orientation & External Depth Sensor (Jetson MS5837-02BA01 -> CAN ID 185)
-* `AHRS_ORIENTATION` = `4` (`ROTATION_YAW_180` — Pixhawk 4 mounting arrow points to the rear of the ROV when `FWD = M6`; automatically switched to `100` / `CUST_ROT1_YAW = ±60°` when rotating the forward reference to `M2` or `M4`)
-* `CUST_ROT_ENABLE` = `1` (Enables `CUST_ROT1_*` parameters so 120° forward-reference rotation stays aligned with `STABILIZE` and `DEPTH_HOLD`)
+* `AHRS_ORIENTATION` = `4` (`ROTATION_YAW_180`, Pixhawk 4 mounting arrow points to the rear of the ROV for the fixed base frame `FWD = M6`)
 * `BARO_PROBE_EXT` = `32768` (Bit 15 = `AP_Baro_Scripting` `BARO_TYPE_WATER` backend fed by `can_bridge.lua` via `baro:handle_external_water()`; use `33536` = `768 | 32768` to also keep Pixhawk I2C Keller/MS5837 probing)
 * `BARO_SPEC_GRAV` = `1.0` (Freshwater / indoor tank; use `1.024` for saltwater)
 * `BARO_PRIMARY` = `0` *(ArduSub auto-detects the first `BARO_TYPE_WATER` sensor at boot and saves `BARO_PRIMARY` to that slot automatically; verify `BARO*_DEVID` / `SCALED_PRESSURE2` in QGroundControl after first boot with the patched firmware + Jetson running)*
 
 #### MS583702BA01-50 Jetson Wiring, Publisher & Operating Limits (Datasheet Rev A12)
-* **Jetson I2C Wiring (`3.3 V` Native):** Because the `MS583702BA01-50` is wired to the **Jetson** in the lower enclosure, the Jetson's `3.3 V` I2C header directly matches the sensor's `VDD = 1.5–3.6 V` (typ `3.0 V`, abs max `4.0 V`) rating — **no 5 V regulator is needed** (do **not** connect it to a 5 V rail). Place a `100 nF` min (`470 nF` typ) ceramic decoupling capacitor right across `VDD` (Pin 2) and `GND` (Pin 1). Fixed I2C address `0x76` (`1110110x`), max `400 kHz` SCL. Pinout: `1 = GND`, `2 = VDD`, `3 = SCL`, `4 = SDA`.
-* **Jetson CAN Publisher ([`jetson_ms5837_can.py`](jetson_ms5837_can.py)):** Reads the MS5837-02BA01 over I2C with CRC-4 verification and 2nd-order temperature compensation (datasheet Rev A12 p. 7–8, 13), and broadcasts standard 11-bit **CAN ID `185`** at `20 Hz` on `can0` (`125 kbps`). Because CAN is broadcast, **both Pixhawk (`can_bridge.lua`) and the Topside GUI Telemetry tab receive `ID 185` simultaneously**.
+* **Jetson I2C Wiring (`3.3 V` Native):** Because the `MS583702BA01-50` is wired to the **Jetson** in the lower enclosure, the Jetson's `3.3 V` I2C header directly matches the sensor's `VDD = 1.5-3.6 V` (typ `3.0 V`, abs max `4.0 V`) rating, so **no 5 V regulator is needed** (do **not** connect it to a 5 V rail). Place a `100 nF` min (`470 nF` typ) ceramic decoupling capacitor right across `VDD` (Pin 2) and `GND` (Pin 1). Fixed I2C address `0x76` (`1110110x`), max `400 kHz` SCL. Pinout: `1 = GND`, `2 = VDD`, `3 = SCL`, `4 = SDA`.
+* **Jetson CAN Publisher ([`jetson_ms5837_can.py`](jetson_ms5837_can.py)):** Reads the MS5837-02BA01 over I2C with CRC-4 verification and 2nd-order temperature compensation (datasheet Rev A12 p. 7-8, 13), and broadcasts standard 11-bit **CAN ID `185`** at `20 Hz` on `can0` (`125 kbps`). Because CAN is broadcast, **both Pixhawk (`can_bridge.lua`) and the Topside GUI Telemetry tab receive `ID 185` simultaneously**.
   ```bash
   sudo ip link set can0 up type can bitrate 125000
   python3 jetson_ms5837_can.py --i2c-bus 1 --can-channel can0 --rate-hz 20 --spec-grav 1.0
   ```
-* **Soldering & Waterproofing:** Use low-temperature no-clean solder paste (`230–240 °C`); do **not** clean with solvents or touch the protective gel. Seal the metal lid groove with a `1.8 ± 0.05 mm` ID × `0.8 ± 0.03 mm` CS O-ring inside a `3.07 ± 0.03 mm` housing bore.
+* **Soldering & Waterproofing:** Use low-temperature no-clean solder paste (`230-240 °C`); do **not** clean with solvents or touch the protective gel. Seal the metal lid groove with a `1.8 ± 0.05 mm` ID × `0.8 ± 0.03 mm` CS O-ring inside a `3.07 ± 0.03 mm` housing bore.
 * **EMI Shielding (`02BA01` vs `02BA21`):** `MS583702BA01-50` is the **non-shielded** variant. TE Connectivity recommends mounting non-shielded units inside a **grounded metal housing** and routing I2C away from ESC/thruster power wires to avoid electric-field noise.
-* **Depth Range & Pool Care:** Extended linear ADC range is `10–2000 mbar` (**~10 m max freshwater depth** at sea level; rated operating range `300–1200 mbar`; overpressure survival `10 bar`). The Telemetry tab flags a warning at `≥ 1900 mbar`. TE does not recommend continuous chlorinated swimming pool immersion — rinse with fresh water and dry daily after pool sessions.
-
-> **Spare Pixhawk 4 Boards:** Use [`firmware/ustall_overlay.params`](firmware/ustall_overlay.params) instead of `firmware/default.params` when configuring a freshly calibrated spare Pixhawk 4 so you do not overwrite its board-specific IMU/compass calibration offsets.
+* **Depth Range & Pool Care:** Extended linear ADC range is `10-2000 mbar` (**~10 m max freshwater depth** at sea level; rated operating range `300-1200 mbar`; overpressure survival `10 bar`). The Telemetry tab flags a warning at `≥ 1900 mbar`. TE does not recommend continuous chlorinated swimming pool immersion; rinse with fresh water and dry daily after pool sessions.
 
 ---
 
@@ -107,10 +104,10 @@ ArduSub supports custom thruster geometries by configuring `SUB_FRAME_CUSTOM` (f
 
 
 
-### 3-Vertical Thruster Delta Formation (120°) + 3-Horizontal (Counter-Clockwise 1–6)
+### 3-Vertical Thruster Delta Formation (120°) + 3-Horizontal (Counter-Clockwise 1-6)
 *(Described in the Control Strategy Paper, Section 1.5)*
 
-Numbered **counter-clockwise 1–6** starting from Front-Left looking from above, with **Front (main camera)** at `M6`:
+Numbered **counter-clockwise 1-6** starting from Front-Left looking from above, with **Front (main camera)** at `M6`:
 * **Vertical Thrusters (M1, M3, M5):** Arranged symmetrically at 120°:
   - **M1 (Front Left):** Roll RIGHT (`+0.866` roll), Pitch UP (`+0.5` pitch), heave UP (`+1.0` throttle)
   - **M3 (Rear Center):** Pitch DOWN (`-1.0` pitch), heave UP (`+1.0` throttle)
@@ -186,15 +183,15 @@ All communication uses **11-bit standard CAN frames** at **125 kbps** between th
 | **Health Ping (ROV Heartbeat)** | `40` (ACK) | `41` (Ping) | `[2]` | `[2, armed, mode]` | Sent by Pixhawk every `2 s` while armed with live armed/mode telemetry; GUI auto-replies `40` with `[2]`. After 2 missed pings, ROV auto-surfaces (`1550 µs` gentle heave in `STABILIZE`, speed-limit compensated). |
 | **Arm Thrusters** | `60` | `61` | Empty (`0 B`) or `1 B`: `[mode]` | `[1, mode]` = OK, `[0, mode]` = Fail | Neutralizes RC channels, sets requested mode (`0`/`2`/`19`, or `STABILIZE` if empty & in `MANUAL`), arms via `arming:arm()` (respects `ARMING_SKIPCHK`), and reports the actual active mode. |
 | **Disarm Thrusters** | `70` | `71` | Empty (`0 B`) | `[1]` = OK, `[0]` = Fail | Disarms vehicle and releases all RC overrides (`0 µs`). |
-| **Drive (Manual)** | `90` | — | Empty (`0 B`) = Mode only; `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `MANUAL` (mode `19`) for direct open-loop control; updates RC overrides when 6-byte payload is present and armed. |
-| **Drive (Stabilize)** | `100` | — | Empty (`0 B`) = Mode only; `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `STABILIZE` (mode `0`); updates RC overrides (`1100..1900 µs`) when 6-byte payload is present and armed. |
-| **Drive (Depth Hold)** | `110` | — | Empty (`0 B`) = Mode only; `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `ALT_HOLD` (mode `2`) for automatic depth + attitude hold; updates RC overrides when 6-byte payload is present and armed. |
-| **Parameter (Get/Set)** | `120` | `121` | Chunked (2–4 frames): `[(seq<<4)\|chunk, name_bytes]` + Execute `[(seq<<4)\|3, name_len]` (Get) or `[(seq<<4)\|3, name_len, save_flag, float32_le]` (Set) | `6 B`: `[seq, status, float32_le]` | Unified generic Get/Set for **any** ArduSub parameter (up to 16-char ASCII name) via `param:get` / `param:set` / `param:set_and_save`. Used for Speed Limit (`MOT_PWM_MIN/MAX`), Motor Config (`MOT_1..6_DIRECTION`, `SERVO1..6_FUNCTION`, blocked while armed), Axis Gains (`SCR_USER1..6`), PIDs (`ATC_*`, `PSC_D_*`), and arbitrary parameters from the Pixhawk Setup tab. Automatically refreshes bridge caches on write. Status: `1`=OK, `0`=NotFound, `2`=InvalidValue, `3`=WriteFailed, `4`=DisarmRequired, `5`=Incomplete. |
+| **Drive (Manual)** | `90` | - | Empty (`0 B`) = Mode only; `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `MANUAL` (mode `19`) for direct open-loop control; updates RC overrides when 6-byte payload is present and armed. |
+| **Drive (Stabilize)** | `100` | - | Empty (`0 B`) = Mode only; `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `STABILIZE` (mode `0`); updates RC overrides (`1100..1900 µs`) when 6-byte payload is present and armed. |
+| **Drive (Depth Hold)** | `110` | - | Empty (`0 B`) = Mode only; `6 B`: `[FB, LR, UD, Yaw, Pitch, Roll]` | *None* | Switches to `ALT_HOLD` (mode `2`) for automatic depth + attitude hold; updates RC overrides when 6-byte payload is present and armed. |
+| **Parameter (Get/Set)** | `120` | `121` | Chunked (2-4 frames): `[(seq<<4)\|chunk, name_bytes]` + Execute `[(seq<<4)\|3, name_len]` (Get) or `[(seq<<4)\|3, name_len, save_flag, float32_le]` (Set) | `6 B`: `[seq, status, float32_le]` | Unified generic Get/Set for **any** ArduSub parameter (up to 16-char ASCII name) via `param:get` / `param:set` / `param:set_and_save`. Used for Speed Limit (`MOT_PWM_MIN/MAX`), Motor Config (`MOT_1..6_DIRECTION`, `SERVO1..6_FUNCTION`, blocked while armed), Axis Gains (`SCR_USER1..6`), PIDs (`ATC_*`, `PSC_D_*`), and arbitrary parameters from the Pixhawk Setup tab. Automatically refreshes bridge caches on write. Status: `1`=OK, `0`=NotFound, `2`=InvalidValue, `3`=WriteFailed, `4`=DisarmRequired, `5`=Incomplete. |
 | **Bench Motor Test** | `170` | `171` | `7 B`: `[M1..M6, dur_10ms]` | `[1]` = Done, `[0]` = Busy/Err | Temporarily switches to `MANUAL` (`19`), pulses selected motor PWM (respecting `SERVO1..6_FUNCTION` port mapping and `MOT_1..6_DIRECTION`) for `dur_10ms * 10 ms` (max `2000 ms`), then restores neutral (`1500 µs`) and prior arm/mode state. |
 | **IMU Stream Config (Get/Set)** | `180` | `181` | Empty (`0 B`) = Get; `2 B`: `[rate_hz, mask]` (`0..50 Hz`, `mask` bits: `0`=Att, `1`=Gyro, `2`=Accel) | `2 B`: `[rate_hz, mask]` | Configures periodic AHRS IMU telemetry streaming (`0 Hz` disables streaming; paused automatically during bench motor tests). |
-| **IMU Attitude Stream** | — | `182` | *None* | `7 B`: `[roll_i16, pitch_i16, yaw_i16, status_u8]` (LE) | Periodic AHRS Euler angles in `deg * 100` (`0.01°` resolution); `status_u8` bit `0` = `ahrs:healthy()`. |
-| **IMU Gyro Stream** | — | `183` | *None* | `6 B`: `[gx_i16, gy_i16, gz_i16]` (LE) | Periodic AHRS angular rates in `deg/s * 100` (`0.01 °/s` resolution). |
-| **IMU Accel Stream** | — | `184` | *None* | `6 B`: `[ax_i16, ay_i16, az_i16]` (LE) | Periodic AHRS linear acceleration in `m/s² * 100` (`0.01 m/s²` resolution). |
+| **IMU Attitude Stream** | - | `182` | *None* | `7 B`: `[roll_i16, pitch_i16, yaw_i16, status_u8]` (LE) | Periodic AHRS Euler angles in `deg * 100` (`0.01°` resolution); `status_u8` bit `0` = `ahrs:healthy()`. |
+| **IMU Gyro Stream** | - | `183` | *None* | `6 B`: `[gx_i16, gy_i16, gz_i16]` (LE) | Periodic AHRS angular rates in `deg/s * 100` (`0.01 °/s` resolution). |
+| **IMU Accel Stream** | - | `184` | *None* | `6 B`: `[ax_i16, ay_i16, az_i16]` (LE) | Periodic AHRS linear acceleration in `m/s² * 100` (`0.01 m/s²` resolution). |
 | **Baro / Depth Broadcast (Jetson -> CAN)** | `185` (Jetson TX) | `185` (Pixhawk & GUI RX) | `7 B`: `[depth_cm_i16, press_dmbar_u16, temp_cC_i16, status_u8]` (LE) | *Same broadcast frame* | Published by `jetson_ms5837_can.py` at `20 Hz` (`depth` in `cm` positive downward, `pressure` in `0.1 mbar`, `temp` in `0.01 °C`; `status_u8` bit `0` = healthy, bit `1` = near 2-bar limit `≥ 1900 mbar`). `can_bridge.lua` injects valid frames into `baro:handle_external_water(Pa, °C)` without resetting topside failsafe timers; GUI displays them directly in the Telemetry tab. |
 
 * **Stick & Motor Byte Encoding:** `0` -> `1100 µs` (full reverse), `127`/`128` -> `1500 µs` (neutral with deadband), `255` -> `1900 µs` (full forward).
@@ -215,15 +212,15 @@ All communication uses **11-bit standard CAN frames** at **125 kbps** between th
      * `STABILIZE` *(Default)*: Active IMU roll/pitch leveling and heading hold.
      * `DEPTH_HOLD`: Automatic depth hold (via external pressure sensor) + attitude hold.
      * `MANUAL`: Direct open-loop thruster control without sensor stabilization.
-   * Adjust the **Speed Limit** slider (`0–100%`) to cap maximum thruster output for indoor tank testing or precision maneuvers.
+   * Adjust the **Speed Limit** slider (`0-100%`) to cap maximum thruster output for indoor tank testing or precision maneuvers.
 4. **Arm & Drive:**
    * Click **Arm Thrusters** when the water around the ROV is clear.
    * Drive using the controller sticks. If CAN packets stop for `> 500 ms`, the onboard watchdog neutralizes all thrusters to `1500 µs`. If 2 consecutive health pings (`ID 41 [2]` every `2 s`) go unanswered by the topside PC (`ID 40 [2]`), the ROV switches to `STABILIZE` and gently surfaces (`1550 µs` upward throttle, capped by `MOT_PWM_MAX`) for up to `30 s` (or until communication returns).
    * Click **Disarm Thrusters** immediately after surfacing or before handling the ROV.
 5. **Thruster Config & Bench Testing (Optional):**
-   * Open the **Thruster Config** tab to pull/apply per-thruster directions (`MOT_1..6_DIRECTION`), ESC port mappings (`OUT1–OUT6`), and per-axis gains (`Forward/Lateral/Heave/Yaw/Pitch/Roll`), or enter a target PWM (`1100–1900 µs`, default `1560 µs`) and click **Test** on `M1`–`M6` to pulse individual thrusters for `1.5 s`.
+   * Open the **Thruster Config** tab to pull/apply per-thruster directions (`MOT_1..6_DIRECTION`), ESC port mappings (`OUT1-OUT6`), and per-axis gains (`Forward/Lateral/Heave/Yaw/Pitch/Roll`), or enter a target PWM (`1100-1900 µs`, default `1560 µs`) and click **Test** on `M1`-`M6` to pulse individual thrusters for `1.5 s`.
 6. **Live AHRS IMU & Depth Telemetry (Optional):**
-   * Open the **Telemetry** tab to stream live Pixhawk AHRS **Attitude** (Roll/Pitch/Yaw), **Gyroscope** (X/Y/Z in `°/s`), **Accelerometer** (X/Y/Z + magnitude `|a|` in `m/s²` and `g`), and **MS5837-02BA Depth / Pressure / Water Temperature** (with health & near-2-bar-limit warning) at `5–50 Hz` (default `10 Hz`). Streaming starts automatically when the tab is opened and pauses when switching away to conserve CAN bandwidth.
+   * Open the **Telemetry** tab to stream live Pixhawk AHRS **Attitude** (Roll/Pitch/Yaw), **Gyroscope** (X/Y/Z in `°/s`), **Accelerometer** (X/Y/Z + magnitude `|a|` in `m/s²` and `g`), and **MS5837-02BA Depth / Pressure / Water Temperature** (with health & near-2-bar-limit warning) at `5-50 Hz` (default `10 Hz`). Streaming starts automatically when the tab is opened and pauses when switching away to conserve CAN bandwidth.
 
 ---
 
@@ -265,10 +262,10 @@ lua ROV/pixhawk/test_bench/test_can_bridge.lua
 14. **Emergency Disarm Cancels Active Motor Test (ID 70):** Verifies disarming mid-test immediately neutralizes motor outputs and suppresses stale `ID 171` completion frames.
 15. **Remapped ESC Port Motor Test Routing:** Verifies `SERVO2_FUNCTION = 33` routes M1 bench tests to `OUT2`.
 16. **Motor Config Directions & ESC Port Mapping (Unified Param 120 -> 121):** Verifies live Get/Set of `MOT_1..6_DIRECTION` and `SERVO1..6_FUNCTION` plus armed write rejection (`DISARM_REQUIRED`).
-17. **Per-Axis Gains Scaling & Persistence (Unified Param 120 -> 121):** Verifies per-axis RC gain scaling (`0–100%`) via `SCR_USER1..6`.
+17. **Per-Axis Gains Scaling & Persistence (Unified Param 120 -> 121):** Verifies per-axis RC gain scaling (`0-100%`) via `SCR_USER1..6`.
 18. **Active CAN Port Isolation:** Verifies non-bridge traffic on CAN2 (DroneCAN extended frames or gripper `0x301`) does not hijack reply/heartbeat routing.
 19. **Rapid Flight Mode Switching & Arm Guard During Motor Test:** Verifies immediate switching between `MANUAL`/`STABILIZE`/`ALT_HOLD` and rejection of `ID 60` while a bench motor test is active.
-20. **Unified Generic Parameter Protocol & Validation (ID 120 -> 121):** Verifies chunked IEEE 754 float32 Get/Set round-trips for arbitrary 1–16 char ArduSub parameters (RAM vs Flash save, unknown param rejection).
+20. **Unified Generic Parameter Protocol & Validation (ID 120 -> 121):** Verifies chunked IEEE 754 float32 Get/Set round-trips for arbitrary 1-16 char ArduSub parameters (RAM vs Flash save, unknown param rejection).
 21. **AHRS IMU Telemetry Streaming (ID 180 -> 181..184):** Verifies config Get/Set, `int16` little-endian Attitude/Gyro/Accel encoding + health bit, and clean disable.
 22. **Safety Guards, Actual Arm Mode, Yaw Wrap & IMU Idle Pause:** Verifies actual mode reporting on `ID 61`, expanded armed param write guards, `[-180°, 180°]` yaw wrapping, 15 s IMU idle pause, motor test MANUAL-mode failure guard, and speed-limit-compensated auto-surface heave.
 23. **Initial Load & GCS Greeting:** Validates boot sequence and CAN driver ready message.

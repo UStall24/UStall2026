@@ -532,9 +532,9 @@ namespace UStallGUI.ViewModel
 
                 bool ok = await can.TestConnectionAsync(300);
                 if (ok)
-                    MainWindowViewModel.Instance.LogToControlBox($"Health Ping OK (Pixhawk responded — {ArmedStatusText})");
+                    MainWindowViewModel.Instance.LogToControlBox($"Health Ping OK ({ArmedStatusText}).");
                 else
-                    MainWindowViewModel.Instance.LogToControlBox("Health Ping failed (no response from Pixhawk)");
+                    MainWindowViewModel.Instance.LogToControlBox("Health Ping failed (no response).");
             }
             catch (Exception ex)
             {
@@ -587,7 +587,7 @@ namespace UStallGUI.ViewModel
                 // If the port was already open (e.g. wedged CH340 USB-serial adapter) and didn't reply, force-reopen once
                 if (!ok && wasAlreadyOpen)
                 {
-                    MainWindowViewModel.Instance.LogToControlBox("No reply on open port — reopening USB-CAN adapter...");
+                    MainWindowViewModel.Instance.LogToControlBox("No reply on open port, reopening USB-CAN adapter...");
                     if (EnsureCanOpen(forceReopen: true))
                     {
                         ok = await can.TestConnectionAsync(500);
@@ -734,17 +734,17 @@ namespace UStallGUI.ViewModel
                             SyncSelectedFlightModeSilently(mapped);
                         }
                         MainWindowViewModel.Instance.LogToControlBox(
-                            $"Thrusters ARMED in {FlightModeExtensions.FormatArduSubMode(actualMode)} (requested {FlightModeExtensions.FormatArduSubMode(modePayload[0])} was not accepted — check depth sensor / mode requirements).");
+                            $"Thrusters ARMED in {FlightModeExtensions.FormatArduSubMode(actualMode)} (requested {FlightModeExtensions.FormatArduSubMode(modePayload[0])} rejected; check sensor/mode requirements).");
                     }
                     else
                     {
-                        MainWindowViewModel.Instance.LogToControlBox($"Thrusters ARMED successfully ({FlightModeExtensions.FormatArduSubMode(actualMode)}).");
+                        MainWindowViewModel.Instance.LogToControlBox($"Thrusters ARMED ({FlightModeExtensions.FormatArduSubMode(actualMode)}).");
                     }
                 }
                 else if (response.Length > 0 && response[0] == 0)
                 {
                     IsArmed = false;
-                    MainWindowViewModel.Instance.LogToControlBox("Thrusters arming REJECTED by Pixhawk (check pre-arm checks / safety switch).");
+                    MainWindowViewModel.Instance.LogToControlBox("Arming rejected by Pixhawk (check pre-arm checks / safety switch).");
                 }
                 else
                 {
@@ -786,7 +786,7 @@ namespace UStallGUI.ViewModel
                 if (response.Length > 0 && response[0] == 1)
                 {
                     IsArmed = false;
-                    MainWindowViewModel.Instance.LogToControlBox("Thrusters DISARMED safely.");
+                    MainWindowViewModel.Instance.LogToControlBox("Thrusters DISARMED.");
                 }
                 else
                 {
@@ -1231,7 +1231,7 @@ namespace UStallGUI.ViewModel
             if (IsArmed)
             {
                 MainWindowViewModel.Instance?.LogToControlBox(
-                    "Note: Pixhawk is ARMED — safety-protected parameters (motors, servos, frame, orientation) will require disarming.");
+                    "Pixhawk is ARMED. Safety-protected parameters require disarming.");
             }
 
             ParamOp_Enabled = false;
@@ -1362,7 +1362,7 @@ namespace UStallGUI.ViewModel
                 if (failedCount > 0)
                     issues.Add($"{failedCount} failed");
 
-                string issueSuffix = issues.Count > 0 ? $" — skipped/failed: {string.Join(", ", issues)}" : string.Empty;
+                string issueSuffix = issues.Count > 0 ? $", skipped/failed: {string.Join(", ", issues)}" : string.Empty;
                 MainWindowViewModel.Instance?.LogToControlBox(
                     $"Uploaded {appliedCount}/{parsed.Entries.Count} parameter(s) from '{fileName}' ({modeText}) in {sw.Elapsed.TotalSeconds:0.1}s{issueSuffix}.");
 
@@ -1502,7 +1502,7 @@ namespace UStallGUI.ViewModel
             foreach (var item in _allPidParams)
                 item.ResetToDefault();
 
-            MainWindowViewModel.Instance?.LogToControlBox("PID fields reset to ArduSub defaults (click 'Apply to Pixhawk' to save).");
+            MainWindowViewModel.Instance?.LogToControlBox("PID fields reset to defaults (click 'Apply to Pixhawk' to save).");
         }
 
         #endregion PID Sync Helpers

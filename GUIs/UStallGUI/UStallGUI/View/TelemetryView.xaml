@@ -155,7 +155,7 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="5">
             <!-- Stream Controls & AHRS Health -->
-            <GroupBox Header="AHRS IMU Stream" Margin="0,0,0,6">
+            <GroupBox Header="IMU Stream" Margin="0,0,0,6">
                 <Grid Margin="4">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -183,7 +183,7 @@
             </GroupBox>
 
             <!-- Attitude (AHRS Euler Angles) -->
-            <GroupBox Header="Attitude (AHRS)" Margin="0,0,0,6">
+            <GroupBox Header="Attitude" Margin="0,0,0,6">
                 <UniformGrid Columns="3" Margin="2">
                     <Border Style="{StaticResource MetricCardStyle}">
                         <StackPanel>
@@ -213,7 +213,7 @@
             </GroupBox>
 
             <!-- Gyroscope (AHRS Angular Rates) -->
-            <GroupBox Header="Gyroscope (AHRS)" Margin="0,0,0,6">
+            <GroupBox Header="Gyroscope" Margin="0,0,0,6">
                 <UniformGrid Columns="3" Margin="2">
                     <Border Style="{StaticResource MetricCardStyle}">
                         <StackPanel>
@@ -243,7 +243,7 @@
             </GroupBox>
 
             <!-- Accelerometer (AHRS Linear Acceleration) -->
-            <GroupBox Header="Accelerometer (AHRS)" Margin="0,0,0,6">
+            <GroupBox Header="Accelerometer" Margin="0,0,0,6">
                 <StackPanel Margin="2">
                     <UniformGrid Columns="3">
                         <Border Style="{StaticResource MetricCardStyle}">
@@ -281,7 +281,7 @@
             </GroupBox>
 
             <!-- Depth & Pressure (MS5837-02BA01 External Sensor) -->
-            <GroupBox Header="Depth &amp; Pressure (MS5837-02BA)" Margin="0,0,0,6">
+            <GroupBox Header="Depth &amp; Pressure" Margin="0,0,0,6">
                 <StackPanel Margin="2">
                     <Border Style="{StaticResource BaroBadgeStyle}" Margin="3,2,3,4">
                         <TextBlock Text="{Binding BaroStatusText}" Style="{StaticResource BaroBadgeTextStyle}" />

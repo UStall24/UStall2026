@@ -105,7 +105,7 @@
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="Bench Test PWM (1100–1900 µs):" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,6,0" />
+                        <TextBlock Grid.Column="0" Text="Test PWM (1100-1900 µs):" VerticalAlignment="Center" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,6,0" />
                         <TextBox Grid.Column="1" Width="56" Height="22" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                  Background="Aquamarine" Text="{Binding TestThrust}" />
                     </Grid>
@@ -117,7 +117,7 @@
                 <StackPanel Margin="2">
                     <!-- Forward Reference Rotation Selector -->
                     <Grid Margin="2,2,2,4"
-                          ToolTip="Rotates OUT port mappings and horizontal FWD/REV directions in the GUI relative to the current setup. Click 'Apply to Pixhawk' to save.">
+                          ToolTip="Rotates pilot Forward/Lateral and Pitch/Roll inputs live in topside software (active immediately).">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />

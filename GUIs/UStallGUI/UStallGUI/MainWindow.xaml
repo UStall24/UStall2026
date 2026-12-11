@@ -12,9 +12,6 @@
         Icon="pack://application:,,,/ustall_logo.png"
         MinHeight="600" MinWidth="900">
 
-    <Window.InputBindings>
-        <!-- ... your key bindings ... -->
-    </Window.InputBindings>
     <Grid>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="3*" MinWidth="420" />

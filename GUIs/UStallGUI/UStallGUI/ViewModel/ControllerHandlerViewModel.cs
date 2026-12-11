@@ -28,7 +28,6 @@ namespace UStallGUI.ViewModel
 
         // Virtual-Key Codes for mapped keys
         private const int VK_W = 0x57;
-
         private const int VK_S = 0x53;
         private const int VK_A = 0x41;
         private const int VK_D = 0x44;
@@ -295,51 +294,21 @@ namespace UStallGUI.ViewModel
 
             return mappingIndex switch
             {
-                // 0
                 0 => m.LeftJoystickY,
-
-                // 1
                 1 => m.LeftJoystickX,
-
-                // 2
                 2 => m.RightJoystickY,
-
-                // 3
                 3 => m.RightJoystickX,
-
-                // 4 (Triggers L2/R2 → combine to signed style)
                 4 => (byte)((m.R2Trigger - m.L2Trigger + 255) * 0.5),
-
-                // 5 (Bumpers L1/R1 → digital)
                 5 => m.R1Trigger ? (byte)255 : m.L1Trigger ? (byte)0 : (byte)127,
-
-                // 6 (DPad Up/Down)
                 6 => (byte)(127 + ((m.DPadUp ? 1 : 0) - (m.DPadDown ? 1 : 0)) * 127),
-
-                // 7 (DPad Left/Right)
                 7 => (byte)(127 + ((m.DPadRight ? 1 : 0) - (m.DPadLeft ? 1 : 0)) * 127),
-
-                // 8 (A/B)
                 8 => (byte)(127 + ((m.ButtonA ? 1 : 0) - (m.ButtonB ? 1 : 0)) * 127),
-                //8 => m.Servo1Value,
-
-                // 9 (X/Y)
                 9 => (byte)(127 + ((m.ButtonX ? 1 : 0) - (m.ButtonY ? 1 : 0)) * 127),
-
-                // 10 (None)
                 10 => 127,
-
                 11 => EnableKeyboardInput ? (byte)(127 + ((IsKeyDown(VK_W) ? 1 : 0) - (IsKeyDown(VK_S) ? 1 : 0)) * 127) : (byte)127,
-
-                // 12 (Keyboard A/D -> D is right/positive, A is left/negative)
                 12 => EnableKeyboardInput ? (byte)(127 + ((IsKeyDown(VK_D) ? 1 : 0) - (IsKeyDown(VK_A) ? 1 : 0)) * 127) : (byte)127,
-
-                // 13 (Keyboard Q/E -> Q is positive, E is negative)
                 13 => EnableKeyboardInput ? (byte)(127 + ((IsKeyDown(VK_Q) ? 1 : 0) - (IsKeyDown(VK_E) ? 1 : 0)) * 127) : (byte)127,
-
-                // 14 (Keyboard X/Y -> X is positive, Y is negative)
                 14 => EnableKeyboardInput ? (byte)(127 + ((IsKeyDown(VK_X) ? 1 : 0) - (IsKeyDown(VK_Y) ? 1 : 0)) * 127) : (byte)127,
-
                 _ => 127
             };
         }
@@ -366,14 +335,61 @@ namespace UStallGUI.ViewModel
             }
         }
 
+        private const double Sin120 = 0.8660254037844386;
+
+        private static double ByteToNorm(byte value) =>
+            (value >= 126 && value <= 129) ? 0.0 : (value - 127.5) / 127.5;
+
+        private static byte NormToByte(double value) =>
+            Math.Abs(value) < 1e-6 ? (byte)127 : (byte)Math.Clamp((int)Math.Round((value + 1.0) * 127.5), 0, 255);
+
+        private static void ScaleAndStorePair(double a, double b, byte[] payload, int idxA, int idxB)
+        {
+            double maxAbs = Math.Max(Math.Abs(a), Math.Abs(b));
+            if (maxAbs > 1.0)
+            {
+                a /= maxAbs;
+                b /= maxAbs;
+            }
+            payload[idxA] = NormToByte(a);
+            payload[idxB] = NormToByte(b);
+        }
+
         private byte[] FillMappedPayload()
         {
-            _drivePayload[0] = ResolveMapping(ControllerMappings[0].SelectedIndex); // Forward/Backward
-            _drivePayload[1] = ResolveMapping(ControllerMappings[1].SelectedIndex); // Left/Right
-            _drivePayload[2] = (byte)Math.Clamp(ResolveMapping(ControllerMappings[2].SelectedIndex) + CurrentControllerModel.UpDownOffset, 0, 255); // Up/Down
-            _drivePayload[3] = ResolveMapping(ControllerMappings[3].SelectedIndex); // Yaw
-            _drivePayload[4] = ResolveMapping(ControllerMappings[4].SelectedIndex); // Pitch
-            _drivePayload[5] = ResolveMapping(ControllerMappings[5].SelectedIndex); // Roll
+            byte fb = ResolveMapping(ControllerMappings[0].SelectedIndex);    // Forward/Backward
+            byte lr = ResolveMapping(ControllerMappings[1].SelectedIndex);    // Left/Right
+            byte ud = (byte)Math.Clamp(ResolveMapping(ControllerMappings[2].SelectedIndex) + CurrentControllerModel.UpDownOffset, 0, 255); // Up/Down
+            byte yaw = ResolveMapping(ControllerMappings[3].SelectedIndex);   // Yaw
+            byte pitch = ResolveMapping(ControllerMappings[4].SelectedIndex); // Pitch
+            byte roll = ResolveMapping(ControllerMappings[5].SelectedIndex);  // Roll
+
+            _drivePayload[2] = ud;
+            _drivePayload[3] = yaw;
+
+            int fwdRef = ControlParameterHandlerViewModel.Instance?.SelectedForwardReferenceIndex ?? 0;
+            if (fwdRef == 0)
+            {
+                _drivePayload[0] = fb;
+                _drivePayload[1] = lr;
+                _drivePayload[4] = pitch;
+                _drivePayload[5] = roll;
+                return _drivePayload;
+            }
+
+            // s = +1 for M2 (120° CCW), s = -1 for M4 (120° CW)
+            double s = fwdRef == 1 ? 1.0 : -1.0;
+
+            // Exact 120° rotation in SUB_FRAME_CUSTOM horizontal input space (accounts for 1.0 vs 0.866 Fwd/Lat scaling)
+            double f = ByteToNorm(fb);
+            double l = ByteToNorm(lr);
+            ScaleAndStorePair(-0.5 * f + 0.75 * s * l, -s * f - 0.5 * l, _drivePayload, 0, 1);
+
+            // Isotropic 120° rotation for Pitch/Roll
+            double p = ByteToNorm(pitch);
+            double r = ByteToNorm(roll);
+            ScaleAndStorePair(-0.5 * p - Sin120 * s * r, Sin120 * s * p - 0.5 * r, _drivePayload, 4, 5);
+
             return _drivePayload;
         }
     }

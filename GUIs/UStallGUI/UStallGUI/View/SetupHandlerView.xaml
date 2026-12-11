@@ -134,7 +134,7 @@
             </Grid>
         </GroupBox>
 
-        <GroupBox Margin="0,0,0,5" Header="Parameter Change">
+        <GroupBox Margin="0,0,0,5" Header="Parameters">
             <Grid Margin="2">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -160,11 +160,11 @@
                 <TextBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="4" Height="24"
                          Background="AliceBlue" VerticalContentAlignment="Center"
                          Text="{Binding ParamValueText, UpdateSourceTrigger=PropertyChanged}"
-                         ToolTip="Numeric parameter value (integer or float)." />
+                         ToolTip="Numeric value (int or float)." />
 
                 <CheckBox Grid.Row="2" Grid.Column="0" Margin="5,4" VerticalAlignment="Center"
                           Content="Save to Flash" IsChecked="{Binding ParamSaveToFlash, Mode=TwoWay}"
-                          ToolTip="When checked, persists single writes and uploaded .params files to Pixhawk EEPROM/Flash across reboots. Uncheck for RAM-only test changes." />
+                          ToolTip="Save writes and uploaded .params files to flash (uncheck for RAM only)." />
                 <Button Grid.Row="2" Grid.Column="1" Margin="4" Height="24" Content="Read"
                         Command="{Binding ReadParam_Command}" IsEnabled="{Binding ParamOp_Enabled}"
                         ToolTip="Read the current value of this parameter from Pixhawk." />
@@ -177,10 +177,10 @@
                 <Label Grid.Row="4" Grid.Column="0" Content=".params File:" VerticalAlignment="Center" />
                 <Button Grid.Row="4" Grid.Column="1" Margin="4" Height="24" Content="Download All"
                         Command="{Binding DownloadParamsFile_Command}" IsEnabled="{Binding ParamOp_Enabled}"
-                        ToolTip="Download all Pixhawk parameters over CAN and save them to a QGroundControl-compatible .params file." />
+                        ToolTip="Download all Pixhawk parameters to a .params file." />
                 <Button Grid.Row="4" Grid.Column="2" Margin="4" Height="24" Content="Upload File"
                         Command="{Binding UploadParamsFile_Command}" IsEnabled="{Binding ParamOp_Enabled}"
-                        ToolTip="Upload a full or partial (overlay) .params file to Pixhawk, modifying only the parameters present in the file." />
+                        ToolTip="Upload a full or partial .params file to Pixhawk." />
 
                 <!-- Progress bar: shown while a .params download or upload is in progress -->
                 <Grid Grid.Row="5" Grid.Column="0" Grid.ColumnSpan="3" Margin="4,2,4,4"
@@ -206,7 +206,7 @@
             </Grid>
         </GroupBox>
 
-        <GroupBox Header="PID Tuning (Attitude &amp; Depth Hold)">
+        <GroupBox Header="PID Tuning">
             <StackPanel Margin="4">
                 <!-- Sync Controls -->
                 <Grid Margin="0,0,0,4">
@@ -217,13 +217,13 @@
                     </Grid.ColumnDefinitions>
                     <Button Grid.Column="0" Margin="2" Height="24" Content="Pull from Pixhawk"
                             Command="{Binding PullPids_Command}" IsEnabled="{Binding PidSync_Enabled}"
-                            ToolTip="Read current Attitude &amp; Depth Hold PID parameters from Pixhawk." />
+                            ToolTip="Read PID parameters from Pixhawk." />
                     <Button Grid.Column="1" Margin="2" Height="24" Content="Apply to Pixhawk" FontWeight="SemiBold"
                             Command="{Binding ApplyPids_Command}" IsEnabled="{Binding PidSync_Enabled}"
-                            ToolTip="Write and persist Attitude &amp; Depth Hold PID parameters to Pixhawk." />
+                            ToolTip="Write PID parameters to Pixhawk." />
                     <Button Grid.Column="2" Margin="2" Padding="8,0" Height="24" Content="Reset"
                             Command="{Binding ResetPidsToDefault_Command}"
-                            ToolTip="Reset PID fields to ArduSub default values (click 'Apply to Pixhawk' to send)." />
+                            ToolTip="Reset PID fields to defaults (click 'Apply to Pixhawk' to send)." />
                 </Grid>
 
                 <!-- Attitude PIDs (Roll / Pitch / Yaw) -->

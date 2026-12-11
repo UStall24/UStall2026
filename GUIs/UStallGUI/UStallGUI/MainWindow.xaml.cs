@@ -38,7 +38,7 @@ namespace UStallGUI
                     var result = MessageBox.Show(
                         "Thrusters are currently ARMED.\n\n" +
                         "Yes: Disarm thrusters safely and close.\n" +
-                        "No: Close without disarming (Pixhawk auto-surface failsafe will engage after 4–6 s).\n" +
+                        "No: Close without disarming (Pixhawk auto-surface failsafe will engage after 4-6 s).\n" +
                         "Cancel: Keep the control station open.",
                         "Thrusters Armed",
                         MessageBoxButton.YesNoCancel,
