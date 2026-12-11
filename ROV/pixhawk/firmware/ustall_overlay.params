@@ -2,7 +2,7 @@
 # Apply this file on top of a freshly calibrated Pixhawk 4 (avoids overwriting
 # board-specific INS_ACCOFFS_*, INS_GYROFFS_*, COMPASS_OFS_*, and STAT_* values).
 #
-# Stack: ArduPilot Sub 4.7.2+ (custom SUB_FRAME_CUSTOM firmware)
+# Stack: ArduPilot Sub 4.7.3+ (custom SUB_FRAME_CUSTOM firmware)
 # Format: QGroundControl .params (Vehicle-Id Component-Id Name Value Type)
 
 # Frame & Motor Configuration (6-thruster delta + horizontal layout)
@@ -57,9 +57,8 @@
 1	1	RC5_DZ	10	4
 1	1	RC6_DZ	10	4
 
-# Board Orientation (Yaw 180 deg for FWD=M6; CUST_ROT_ENABLE=1 enables 120 deg FWD rotation)
+# Board Orientation (Yaw 180 deg for fixed base frame FWD=M6; 120 deg FWD rotation is handled in topside GUI)
 1	1	AHRS_ORIENTATION	4	2
-1	1	CUST_ROT_ENABLE	1	2
 
 # External Depth Sensor (Jetson MS5837-02BA01 -> CAN ID 185 -> AP_Baro_Scripting) & Indoor Tank EKF (no compass)
 # BARO_PROBE_EXT=32768 enables Bit 15 (AP_Baro_Scripting water baro); use 33536 (768 | 32768) to also keep I2C probe.

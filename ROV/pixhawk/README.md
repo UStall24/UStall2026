@@ -242,10 +242,10 @@ lua ROV/pixhawk/test_bench/test_can_bridge.lua
 
 ### Test Bench Files:
 * `test_bench/mock_ardupilot.lua`: Comprehensive mock of all ArduSub Lua runtime globals (`CAN`, `CANFrame`, `rc`, `SRV_Channels`, `arming`, `vehicle`, `ahrs`, `baro`, `gcs`, `millis`, `param`).
-* `test_bench/test_can_bridge.lua`: Single-source-of-truth pure-Lua verification suite (35 end-to-end test cases covering protocol, safety, failsafes, motor tests, unified params, IMU, and MS5837-02BA depth streaming).
+* `test_bench/test_can_bridge.lua`: Single-source-of-truth pure-Lua verification suite (36 end-to-end test cases covering protocol, safety, failsafes, motor tests, unified params, IMU, and MS5837-02BA depth streaming).
 * `test_bench/run_test_bench.py`: Thin Python `ctypes` launcher that executes `test_can_bridge.lua` directly via `lua55.dll`.
 
-### Verified Test Cases (35):
+### Verified Test Cases (36):
 1. **Health Ping (ID 40 -> 41):** Connection probe and live `[1, armed, mode]` telemetry.
 2. **Mode Switch with 0-Byte Drive Frame & Legacy ID Rejection:** Verifies 0-byte `ID 90/100/110` switches flight mode without overwriting RC overrides, and legacy IDs (`50`/`80`/`160`) are ignored.
 3. **Arm Thrusters (ID 60 -> 61):** Arming into default `STABILIZE` mode and actual mode reporting.
@@ -281,3 +281,4 @@ lua ROV/pixhawk/test_bench/test_can_bridge.lua
 33. **External GCS Disarm Cancels Active Motor Test:** Verifies external disarm mid-test neutralizes motor outputs, restores prior flight mode, and suppresses stale `ID 171`.
 34. **Health Ping Masking & Mode Restore During Disarmed Motor Test:** Verifies `ID 40` health pings during a disarmed bench test report `armed = 0` and prior mode (preventing GUI `IsArmed` desync), and `ID 70` mid-test disarm restores the prior flight mode.
 35. **Jetson MS5837-02BA External Water Baro Ingestion (RX ID 185):** Verifies valid `ID 185` frames inject pressure (Pa) and temperature (°C) into `baro:handle_external_water()`, rejects unhealthy/out-of-range/short frames, and proves onboard Jetson `ID 185` traffic on CAN2 never hijacks `active_can_dev` or resets topside tether failsafe timers.
+36. **MOT_PWM_MAX=1500 Neutral Guard & Auto-Surface Disarm Retry Rate-Limiting:** Verifies `MOT_PWM_MAX = 1500` is treated as `0%` speed limit (neutral) rather than `100%`, and verifies failed auto-surface timeout disarms neutralize controls and retry at `1 Hz` without spamming GCS.

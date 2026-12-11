@@ -288,6 +288,9 @@ namespace UStallGUI.ViewModel
             new() { Name = "Gripper Servo S3",  SelectedIndex = 10 }
         };
 
+        private static byte DigitalAxis(bool positive, bool negative) =>
+            positive == negative ? (byte)127 : positive ? (byte)255 : (byte)0;
+
         private byte ResolveMapping(int mappingIndex)
         {
             var m = CurrentControllerModel;
@@ -299,16 +302,16 @@ namespace UStallGUI.ViewModel
                 2 => m.RightJoystickY,
                 3 => m.RightJoystickX,
                 4 => (byte)((m.R2Trigger - m.L2Trigger + 255) * 0.5),
-                5 => m.R1Trigger ? (byte)255 : m.L1Trigger ? (byte)0 : (byte)127,
-                6 => (byte)(127 + ((m.DPadUp ? 1 : 0) - (m.DPadDown ? 1 : 0)) * 127),
-                7 => (byte)(127 + ((m.DPadRight ? 1 : 0) - (m.DPadLeft ? 1 : 0)) * 127),
-                8 => (byte)(127 + ((m.ButtonA ? 1 : 0) - (m.ButtonB ? 1 : 0)) * 127),
-                9 => (byte)(127 + ((m.ButtonX ? 1 : 0) - (m.ButtonY ? 1 : 0)) * 127),
+                5 => DigitalAxis(m.R1Trigger, m.L1Trigger),
+                6 => DigitalAxis(m.DPadUp, m.DPadDown),
+                7 => DigitalAxis(m.DPadRight, m.DPadLeft),
+                8 => DigitalAxis(m.ButtonA, m.ButtonB),
+                9 => DigitalAxis(m.ButtonX, m.ButtonY),
                 10 => 127,
-                11 => EnableKeyboardInput ? (byte)(127 + ((IsKeyDown(VK_W) ? 1 : 0) - (IsKeyDown(VK_S) ? 1 : 0)) * 127) : (byte)127,
-                12 => EnableKeyboardInput ? (byte)(127 + ((IsKeyDown(VK_D) ? 1 : 0) - (IsKeyDown(VK_A) ? 1 : 0)) * 127) : (byte)127,
-                13 => EnableKeyboardInput ? (byte)(127 + ((IsKeyDown(VK_Q) ? 1 : 0) - (IsKeyDown(VK_E) ? 1 : 0)) * 127) : (byte)127,
-                14 => EnableKeyboardInput ? (byte)(127 + ((IsKeyDown(VK_X) ? 1 : 0) - (IsKeyDown(VK_Y) ? 1 : 0)) * 127) : (byte)127,
+                11 => EnableKeyboardInput ? DigitalAxis(IsKeyDown(VK_W), IsKeyDown(VK_S)) : (byte)127,
+                12 => EnableKeyboardInput ? DigitalAxis(IsKeyDown(VK_D), IsKeyDown(VK_A)) : (byte)127,
+                13 => EnableKeyboardInput ? DigitalAxis(IsKeyDown(VK_Q), IsKeyDown(VK_E)) : (byte)127,
+                14 => EnableKeyboardInput ? DigitalAxis(IsKeyDown(VK_X), IsKeyDown(VK_Y)) : (byte)127,
                 _ => 127
             };
         }

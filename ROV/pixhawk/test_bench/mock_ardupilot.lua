@@ -224,6 +224,7 @@ SRV_Channels = {
 arming = {
     _armed = false,
     arm_allowed = true,
+    disarm_allowed = true,
     is_armed = function(self)
         return self._armed
     end,
@@ -233,6 +234,7 @@ arming = {
         return true
     end,
     disarm = function(self)
+        if not self.disarm_allowed then return false end
         self._armed = false
         return true
     end
@@ -411,6 +413,7 @@ function M.reset_state()
     SRV_Channels.fail_output = false
     arming._armed = false
     arming.arm_allowed = true
+    arming.disarm_allowed = true
     vehicle._mode = 0
     vehicle.mode_change_allowed = true
     ahrs:set_state(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -9.81, true)

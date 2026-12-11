@@ -1,6 +1,6 @@
 # run_test_bench.py
 # Thin Python launcher that executes test_can_bridge.lua via lua55.dll
-# Target: Pixhawk 4 / ArduSub 4.7.2+ | Project: UStall ROV 2026
+# Target: Pixhawk 4 / ArduSub 4.7.3+ | Project: UStall ROV 2026
 
 import ctypes
 import os

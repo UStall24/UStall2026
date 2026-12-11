@@ -1,6 +1,6 @@
 -- test_can_bridge.lua
 -- Standalone Pure-Lua Test Runner for can_bridge.lua
--- Target: Pixhawk 4 / ArduSub 4.7.2+
+-- Target: Pixhawk 4 / ArduSub 4.7.3+
 -- Usage: lua test_can_bridge.lua (or inside ArduPilot SITL)
 -- Project: UStall ROV 2026
 
@@ -864,9 +864,11 @@ run_case("Jetson MS5837-02BA External Water Baro Ingestion (RX ID 185)", functio
     assert_true(math.abs(baro._last_ext_pa - 191520.0) < 0.01, "Pressure 191520 Pa")
     assert_true(math.abs(baro._last_ext_temp_c - (-1.25)) < 0.001, "Signed negative temp -1.25 C")
 
-    -- 3. Unhealthy (status=0), out-of-range pressure (50 mbar), and short DLC frames must be ignored
+    -- 3. Unhealthy (status=0), out-of-range pressure (50 mbar), out-of-range temp (-30 C / +95 C), and short DLC frames must be ignored
     CAN.dev1:push_rx(185, pack_baro_185(100, 11100, 2000, 0))
     CAN.dev1:push_rx(185, pack_baro_185(0, 500, 2000, 1))
+    CAN.dev1:push_rx(185, pack_baro_185(100, 11100, -3000, 1))
+    CAN.dev1:push_rx(185, pack_baro_185(100, 11100, 9500, 1))
     CAN.dev1:push_rx(185, {0, 0, 0, 0, 0, 0})
     update()
     assert_eq(baro._ext_write_count, 2, "Unhealthy / out-of-range / short ID 185 frames ignored")
@@ -884,6 +886,50 @@ run_case("Jetson MS5837-02BA External Water Baro Ingestion (RX ID 185)", functio
     mock.advance_time(200)
     update()
     assert_eq(#CAN.dev1.tx_queue, 0, "IMU stream still auto-paused after 15s despite ongoing Jetson ID 185")
+end)
+
+run_case("MOT_PWM_MAX=1500 Neutral Guard & Auto-Surface Disarm Retry Rate-Limiting", function()
+    -- 1. MOT_PWM_MAX = 1500 / MOT_PWM_MIN = 1500 must be treated as 0% speed limit (neutral), NOT 100%
+    local _, st1 = param_set("MOT_PWM_MIN", 1500.0, 1, 1)
+    local _, st2 = param_set("MOT_PWM_MAX", 1500.0, 1, 2)
+    assert_eq(st1, 1, "MOT_PWM_MIN set OK")
+    assert_eq(st2, 1, "MOT_PWM_MAX set OK")
+
+    CAN.dev1:push_rx(60, {0})
+    update()
+    assert_eq(arming:is_armed(), true, "Armed with MOT_PWM_MAX=1500")
+
+    CAN.dev1:push_rx(100, {255, 255, 255, 255, 255, 255})
+    update()
+    assert_eq(rc:get_channel(5).override_pwm, 1500, "Forward stays neutral at MOT_PWM_MAX=1500")
+    assert_eq(rc:get_channel(3).override_pwm, 1500, "Throttle stays neutral at MOT_PWM_MAX=1500")
+
+    -- 2. Auto-surface max duration disarm failure must neutralize controls and rate-limit retries (not 100 Hz spam)
+    arming.disarm_allowed = false
+    -- Trigger 2 missed heartbeats -> auto-surface starts
+    mock.advance_time(2000); update()
+    mock.advance_time(2000); update()
+    mock.advance_time(2000); update()
+    -- Advance past 30 s max auto-surface duration
+    gcs:clear()
+    mock.advance_time(30000); update()
+    assert_eq(arming:is_armed(), true, "Still armed when disarm fails")
+    assert_eq(rc:get_channel(3).override_pwm, 1500, "Throttle neutralized after failed auto-surface disarm")
+    local msgs_first = #gcs.messages
+    assert_true(msgs_first >= 1, "Logged disarm failure once")
+
+    -- Next 10 ticks (100 ms) must NOT spam GCS
+    for _ = 1, 10 do
+        mock.advance_time(10)
+        update()
+    end
+    assert_eq(#gcs.messages, msgs_first, "No 100 Hz GCS spam during disarm retry cooldown")
+
+    -- After 1 s cooldown with disarm allowed, vehicle disarms cleanly
+    arming.disarm_allowed = true
+    mock.advance_time(1000)
+    update()
+    assert_eq(arming:is_armed(), false, "Disarmed cleanly on retry once allowed")
 end)
 
 print(string.rep("=", 72))

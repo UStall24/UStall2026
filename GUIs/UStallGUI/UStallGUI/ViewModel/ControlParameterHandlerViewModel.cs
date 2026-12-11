@@ -49,6 +49,9 @@ namespace UStallGUI.ViewModel
 
         private readonly UsbCANWrapper can;
 
+        private static void Log(string message) =>
+            MainWindowViewModel.Instance?.LogToControlBox(message);
+
         // Cached last-confirmed Pixhawk parameter values for diff-only Apply writes
         private readonly bool?[] _syncedReversed = new bool?[6];
         private readonly int?[] _syncedServoFn = new int?[6]; // index 0..5 = SERVO1..6_FUNCTION
@@ -76,18 +79,20 @@ namespace UStallGUI.ViewModel
         public int SelectedForwardReferenceIndex
         {
             get => _selectedForwardReferenceIndex;
-            set
-            {
-                int clamped = Math.Clamp(value, 0, 2);
-                if (clamped == _selectedForwardReferenceIndex)
-                    return;
+            set => SetForwardReferenceIndex(value, log: true);
+        }
 
-                _selectedForwardReferenceIndex = clamped;
-                RaiseForwardReferencePropertiesChanged();
+        private void SetForwardReferenceIndex(int index, bool log)
+        {
+            int clamped = Math.Clamp(index, 0, 2);
+            if (clamped == _selectedForwardReferenceIndex)
+                return;
 
-                MainWindowViewModel.Instance?.LogToControlBox(
-                    $"Switched topside FWD reference to {ForwardReferenceOptions[clamped]}.");
-            }
+            _selectedForwardReferenceIndex = clamped;
+            RaiseForwardReferencePropertiesChanged();
+
+            if (log)
+                Log($"Switched topside FWD reference to {ForwardReferenceOptions[clamped]}.");
         }
 
         public bool IsForwardM6
@@ -199,19 +204,6 @@ namespace UStallGUI.ViewModel
             ResetDefaults_Command = new RelayCommand(ResetDefaults);
         }
 
-        /// <summary>
-        /// Sets the active forward reference indicator without logging.
-        /// </summary>
-        private void SetForwardReferenceIndexSilently(int index)
-        {
-            int clamped = Math.Clamp(index, 0, 2);
-            if (clamped == _selectedForwardReferenceIndex)
-                return;
-
-            _selectedForwardReferenceIndex = clamped;
-            RaiseForwardReferencePropertiesChanged();
-        }
-
         public static byte[] PwmArrayToByteArray(int[] pwmValues)
         {
             byte[] result = new byte[pwmValues.Length];
@@ -232,7 +224,7 @@ namespace UStallGUI.ViewModel
 
             if (can == null || !can.IsOpen)
             {
-                MainWindowViewModel.Instance.LogToControlBox("Cannot test motor: USB-CAN adapter not connected.");
+                Log("Cannot test motor: USB-CAN adapter not connected.");
                 return;
             }
 
@@ -248,8 +240,7 @@ namespace UStallGUI.ViewModel
             byte[] motorBytes = PwmArrayToByteArray(values);
             if (TestThrust != 1500 && (speedLimit == 0 || Math.Abs(effectivePwm - 1500) < 10))
             {
-                MainWindowViewModel.Instance.LogToControlBox(
-                    $"Motor M{motorIndex + 1} test skipped: scaled PWM ({effectivePwm} µs at {speedLimit}% speed limit) falls inside neutral deadband (1500 µs). Increase Speed Limit or Bench Test PWM.");
+                Log($"Motor M{motorIndex + 1} test skipped: scaled PWM ({effectivePwm} µs at {speedLimit}% speed limit) falls inside neutral deadband (1500 µs). Increase Speed Limit or Bench Test PWM.");
                 return;
             }
 
@@ -261,7 +252,7 @@ namespace UStallGUI.ViewModel
                 Array.Copy(motorBytes, payload, motorBytes.Length);
                 payload[^1] = duration;
 
-                MainWindowViewModel.Instance.LogToControlBox($"Testing Motor M{motorIndex + 1} at {effectivePwm} µs (Speed Limit: {speedLimit}%)...");
+                Log($"Testing Motor M{motorIndex + 1} at {effectivePwm} µs (Speed Limit: {speedLimit}%)...");
                 var resp = await can.SendAndWaitForResponseAsync(
                     (ushort)SendAddressesControlUnit.TestMotor,
                     (ushort)ReceiveAddressesControlUnit.TestMotor,
@@ -269,13 +260,13 @@ namespace UStallGUI.ViewModel
                     duration * 10 + 500);
 
                 if (resp.Length > 0 && resp[0] == 1)
-                    MainWindowViewModel.Instance.LogToControlBox($"Motor M{motorIndex + 1} test completed.");
+                    Log($"Motor M{motorIndex + 1} test completed.");
                 else
-                    MainWindowViewModel.Instance.LogToControlBox($"Motor M{motorIndex + 1} test rejected or timed out (check Pixhawk status).");
+                    Log($"Motor M{motorIndex + 1} test rejected or timed out (check Pixhawk status).");
             }
             catch (Exception ex)
             {
-                MainWindowViewModel.Instance?.LogToControlBox($"Motor M{motorIndex + 1} test error: {ex.Message}");
+                Log($"Motor M{motorIndex + 1} test error: {ex.Message}");
             }
             finally
             {
@@ -313,7 +304,7 @@ namespace UStallGUI.ViewModel
         {
             if (can == null || !can.IsOpen)
             {
-                MainWindowViewModel.Instance.LogToControlBox("Cannot pull thruster config: USB-CAN adapter not connected.");
+                Log("Cannot pull thruster config: USB-CAN adapter not connected.");
                 return;
             }
 
@@ -342,15 +333,13 @@ namespace UStallGUI.ViewModel
                 }
 
                 if (motorOk && gainOk)
-                {
-                    MainWindowViewModel.Instance.LogToControlBox("Pulled thruster config from Pixhawk.");
-                }
+                    Log("Pulled thruster config from Pixhawk.");
                 else
-                    MainWindowViewModel.Instance.LogToControlBox("Pull from Pixhawk incomplete or timed out.");
+                    Log("Pull from Pixhawk incomplete or timed out.");
             }
             catch (Exception ex)
             {
-                MainWindowViewModel.Instance?.LogToControlBox($"Pull thruster config error: {ex.Message}");
+                Log($"Pull thruster config error: {ex.Message}");
             }
             finally
             {
@@ -362,7 +351,7 @@ namespace UStallGUI.ViewModel
         {
             if (can == null || !can.IsOpen)
             {
-                MainWindowViewModel.Instance.LogToControlBox("Cannot apply thruster config: USB-CAN adapter not connected.");
+                Log("Cannot apply thruster config: USB-CAN adapter not connected.");
                 return;
             }
 
@@ -373,7 +362,7 @@ namespace UStallGUI.ViewModel
                 int port = Thrusters[m].SelectedPortIndex + 1;
                 if (!usedPorts.Add(port))
                 {
-                    MainWindowViewModel.Instance.LogToControlBox($"Duplicate ESC port OUT{port}! Each thruster (M1–M6) must use a unique port.");
+                    Log($"Duplicate ESC port OUT{port}! Each thruster (M1–M6) must use a unique port.");
                     return;
                 }
             }
@@ -455,15 +444,15 @@ namespace UStallGUI.ViewModel
                 }
 
                 if (motorOk && gainOk)
-                    MainWindowViewModel.Instance.LogToControlBox("Applied thruster config to Pixhawk.");
+                    Log("Applied thruster config to Pixhawk.");
                 else if (disarmRequired && gainOk)
-                    MainWindowViewModel.Instance.LogToControlBox("Axis gains saved, but Pixhawk rejected motor direction/port changes (disarm thrusters first).");
+                    Log("Axis gains saved, but Pixhawk rejected motor direction/port changes (disarm thrusters first).");
                 else
-                    MainWindowViewModel.Instance.LogToControlBox("Apply to Pixhawk incomplete or timed out.");
+                    Log("Apply to Pixhawk incomplete or timed out.");
             }
             catch (Exception ex)
             {
-                MainWindowViewModel.Instance?.LogToControlBox($"Apply thruster config error: {ex.Message}");
+                Log($"Apply thruster config error: {ex.Message}");
             }
             finally
             {
@@ -526,7 +515,7 @@ namespace UStallGUI.ViewModel
 
         private void ResetDefaults()
         {
-            SetForwardReferenceIndexSilently(0);
+            SetForwardReferenceIndex(0, log: false);
             for (int m = 0; m < 6; m++)
             {
                 Thrusters[m].SelectedPortIndex = m;
@@ -539,7 +528,7 @@ namespace UStallGUI.ViewModel
             GainYaw = 100;
             GainPitch = 100;
             GainRoll = 100;
-            MainWindowViewModel.Instance.LogToControlBox("Thruster config reset to defaults (click 'Apply to Pixhawk' to save).");
+            Log("Thruster config reset to defaults (click 'Apply to Pixhawk' to save).");
         }
     }
 }

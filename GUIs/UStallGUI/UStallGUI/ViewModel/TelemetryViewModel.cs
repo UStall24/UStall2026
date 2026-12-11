@@ -56,7 +56,7 @@ namespace UStallGUI.ViewModel
         private double _waterTempC;
 
         private long _frameCount;
-        private string _lastUpdateText = "Waiting for Pixhawk...";
+        private DateTime _lastUpdateTime;
 
         public IReadOnlyList<byte> RateOptions { get; } = new byte[] { 5, 10, 15, 20, 25, 30, 40, 50 };
 
@@ -165,7 +165,18 @@ namespace UStallGUI.ViewModel
         public string WaterTempText { get { lock (_dataLock) return _hasBaro ? $"{_waterTempC.ToString("0.00", CultureInfo.InvariantCulture)} °C" : "--"; } }
 
         public long FrameCount { get { lock (_dataLock) return _frameCount; } }
-        public string LastUpdateText { get { lock (_dataLock) return _lastUpdateText; } }
+        public string LastUpdateText
+        {
+            get
+            {
+                lock (_dataLock)
+                {
+                    return _frameCount == 0
+                        ? "Waiting for Pixhawk..."
+                        : _lastUpdateTime.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
+                }
+            }
+        }
 
         public RelayCommand ToggleStreamCommand { get; }
 
@@ -265,6 +276,12 @@ namespace UStallGUI.ViewModel
             OnPropertyChanged(nameof(LastUpdateText));
         }
 
+        private void RecordFrameLocked()
+        {
+            _frameCount++;
+            _lastUpdateTime = DateTime.Now;
+        }
+
         private void OnImuAttitudeReceived(ImuAttitudeSample sample)
         {
             lock (_dataLock)
@@ -274,8 +291,7 @@ namespace UStallGUI.ViewModel
                 _pitchDeg = sample.PitchDeg;
                 _yawDeg = sample.YawDeg;
                 _ahrsHealthy = sample.AhrsHealthy;
-                _frameCount++;
-                _lastUpdateText = DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
+                RecordFrameLocked();
                 _attDirty = true;
             }
         }
@@ -288,8 +304,7 @@ namespace UStallGUI.ViewModel
                 _gyroX = sample.X;
                 _gyroY = sample.Y;
                 _gyroZ = sample.Z;
-                _frameCount++;
-                _lastUpdateText = DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
+                RecordFrameLocked();
                 _gyroDirty = true;
             }
         }
@@ -302,8 +317,7 @@ namespace UStallGUI.ViewModel
                 _accelX = sample.X;
                 _accelY = sample.Y;
                 _accelZ = sample.Z;
-                _frameCount++;
-                _lastUpdateText = DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
+                RecordFrameLocked();
                 _accelDirty = true;
             }
         }
@@ -318,8 +332,7 @@ namespace UStallGUI.ViewModel
                 _waterTempC = sample.TemperatureC;
                 _baroHealthy = sample.BaroHealthy;
                 _baroNearMaxRange = sample.NearMaxRange;
-                _frameCount++;
-                _lastUpdateText = DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture);
+                RecordFrameLocked();
                 _baroDirty = true;
             }
         }
@@ -363,6 +376,29 @@ namespace UStallGUI.ViewModel
         public async Task SyncStreamIfOpenAsync()
         {
             if (_isTabVisible && !_userPaused)
+            {
+                IsStreaming = true;
+                await ApplyStreamConfigAsync(_selectedRateHz, ImuMaskAll);
+            }
+        }
+
+        /// <summary>
+        /// Temporarily pauses IMU streaming during bulk CAN parameter transfers (e.g. .params download/upload)
+        /// without altering user pause state. Returns true if streaming was active and should be resumed.
+        /// </summary>
+        public async Task<bool> PauseForBulkTransferAsync()
+        {
+            if (!IsStreaming)
+                return false;
+
+            IsStreaming = false;
+            await ApplyStreamConfigAsync(0, ImuMaskAll);
+            return true;
+        }
+
+        public async Task ResumeAfterBulkTransferAsync(bool wasStreaming)
+        {
+            if (wasStreaming && _isTabVisible && !_userPaused && _can.IsOpen)
             {
                 IsStreaming = true;
                 await ApplyStreamConfigAsync(_selectedRateHz, ImuMaskAll);

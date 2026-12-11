@@ -41,10 +41,9 @@ namespace UStallGUI.Helpers
         };
     }
 
-    public class UsbCANWrapper
+    public class UsbCANWrapper : IDisposable
     {
         private const CanusbSpeed Speed = CanusbSpeed.CANUSB_SPEED_125000;
-        private const int MaxParamNameLength = 16;
         private const int MaxRxBufferBytes = 4096;
         private static readonly byte[] HeartbeatAckPayload = new byte[] { 2 };
 
@@ -60,6 +59,7 @@ namespace UStallGUI.Helpers
         private readonly byte[] _rxBuf = new byte[MaxRxBufferBytes];
         private int _rxHead = 0;
         private int _rxTail = 0;
+        private List<(ushort rxId, byte[] data)>? _spareRxFrames;
 
         // Copy-on-write callback arrays so TriggerCallback allocates nothing per frame
         private readonly Dictionary<ushort, Action<ushort, byte[]>[]> _callbacks = new();
@@ -333,14 +333,8 @@ namespace UStallGUI.Helpers
                 return new PixhawkParamResult(false, 0f, PixhawkParamStatus.NotConnected);
 
             string normalized = (paramName ?? string.Empty).Trim().ToUpperInvariant();
-            if (normalized.Length == 0 || normalized.Length > MaxParamNameLength)
+            if (!PixhawkParamsFileHelper.IsValidParamName(normalized))
                 return new PixhawkParamResult(false, 0f, PixhawkParamStatus.InvalidValue);
-
-            foreach (char c in normalized)
-            {
-                if (c < 0x20 || c > 0x7E)
-                    return new PixhawkParamResult(false, 0f, PixhawkParamStatus.InvalidValue);
-            }
 
             if (isSet && !float.IsFinite(value))
                 return new PixhawkParamResult(false, 0f, PixhawkParamStatus.InvalidValue);
@@ -457,16 +451,25 @@ namespace UStallGUI.Helpers
 
                 if (frames != null)
                 {
-                    foreach (var (rxId, data) in frames)
+                    try
                     {
-                        if (DebugMode &&
-                            rxId != (ushort)ReceiveAddressesControlUnit.ImuAttitude &&
-                            rxId != (ushort)ReceiveAddressesControlUnit.ImuGyro &&
-                            rxId != (ushort)ReceiveAddressesControlUnit.ImuAccel)
+                        foreach (var (rxId, data) in frames)
                         {
-                            Log($"[{DateTime.Now:HH:mm:ss}] RX ID {rxId} Data: {BitConverter.ToString(data)}");
+                            if (DebugMode &&
+                                rxId != (ushort)ReceiveAddressesControlUnit.ImuAttitude &&
+                                rxId != (ushort)ReceiveAddressesControlUnit.ImuGyro &&
+                                rxId != (ushort)ReceiveAddressesControlUnit.ImuAccel &&
+                                rxId != (ushort)ReceiveAddressesControlUnit.BaroDepth)
+                            {
+                                Log($"[{DateTime.Now:HH:mm:ss}] RX ID {rxId} Data: {BitConverter.ToString(data)}");
+                            }
+                            TriggerCallback(rxId, data);
                         }
-                        TriggerCallback(rxId, data);
+                    }
+                    finally
+                    {
+                        frames.Clear();
+                        Interlocked.Exchange(ref _spareRxFrames, frames);
                     }
                 }
             }
@@ -569,7 +572,7 @@ namespace UStallGUI.Helpers
 
                 _rxHead += frameLen;
 
-                frames ??= new List<(ushort rxId, byte[] data)>();
+                frames ??= Interlocked.Exchange(ref _spareRxFrames, null) ?? new List<(ushort rxId, byte[] data)>(16);
                 frames.Add((rxId, data));
             }
 
@@ -580,9 +583,11 @@ namespace UStallGUI.Helpers
             }
         }
 
-        ~UsbCANWrapper()
+        public void Dispose()
         {
             Close();
+            _paramLock.Dispose();
+            GC.SuppressFinalize(this);
         }
 
         public bool RegisterCallback(ushort rxId, Action<ushort, byte[]> action)

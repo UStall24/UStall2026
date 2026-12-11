@@ -1,7 +1,7 @@
 -- /APM/scripts/can_bridge.lua
 -- ==============================================================================
 -- ArduSub Raw CAN-to-RC Bridge & Command Translation Layer
--- Target: Pixhawk 4 running ArduSub v4.7.2+
+-- Target: Pixhawk 4 running ArduSub v4.7.3+
 -- Project: UStall ROV 2026
 -- ==============================================================================
 --
@@ -76,6 +76,8 @@ local C = {
     IMU_IDLE_TIMEOUT_MS    = 15000,
     BARO_MIN_DMBAR         = 1000,  -- 100.0 mbar physical lower sanity bound
     BARO_MAX_DMBAR         = 30000, -- 3000.0 mbar physical upper sanity bound
+    BARO_MIN_TEMP_CC       = -2000, -- -20.00 C physical lower sanity bound (MS5837-02BA01 datasheet)
+    BARO_MAX_TEMP_CC       = 8500,  -- +85.00 C physical upper sanity bound (MS5837-02BA01 datasheet)
     RAD_TO_DEG             = 57.29577951308232,
 
     -- Timing & Safety Limits
@@ -90,6 +92,7 @@ local C = {
     MAX_SURFACE_DURATION_MS= 30000,
     MAX_MOTOR_TEST_MS      = 2000,
     MODE_RETRY_INTERVAL_MS = 1000,
+    DISARM_RETRY_INTERVAL_MS = 1000,
 }
 
 -- Recognized standard 11-bit RX IDs handled by this bridge (O(1) filter so
@@ -232,8 +235,8 @@ local function init_speed_limit()
     if param and param.get then
         local pwm_max = param:get("MOT_PWM_MAX")
         local pwm_min = param:get("MOT_PWM_MIN")
-        if pwm_max and pwm_max >= 1501 and pwm_max <= 1900 then
-            if pwm_max <= 1501 and pwm_min and pwm_min >= 1499 then
+        if pwm_max and pwm_max >= 1500 and pwm_max <= 1900 then
+            if pwm_max <= 1501 and (not pwm_min or pwm_min >= 1499) then
                 max_speed_percent = 0
             else
                 max_speed_percent = math.max(0, math.min(100, math.floor(((pwm_max - 1500) / 400.0) * 100.0 + 0.5)))
@@ -255,11 +258,13 @@ local failsafe = {
     last_heartbeat_tx_ms  = 0,
     missed_heartbeats     = 0,
     heartbeat_awaiting    = false,
-    auto_surface_active   = false,
-    auto_surface_start_ms = 0,
-    was_armed             = false,
-    last_mode_change_ms   = 0,
-    last_requested_mode   = -1,
+    auto_surface_active    = false,
+    auto_surface_start_ms  = 0,
+    surface_disarm_tried   = false,
+    last_disarm_retry_ms   = 0,
+    was_armed              = false,
+    last_mode_change_ms    = 0,
+    last_requested_mode    = -1,
 }
 
 local motor_test = {
@@ -345,17 +350,32 @@ local function reset_armed_timers(now)
     failsafe.missed_heartbeats    = 0
     failsafe.heartbeat_awaiting   = false
     failsafe.auto_surface_active  = false
+    failsafe.surface_disarm_tried = false
     failsafe.watchdog_tripped     = false
     failsafe.watchdog_warned      = false
 end
 
 local function reset_disarmed_state()
-    failsafe.was_armed           = false
-    failsafe.watchdog_tripped    = true
-    failsafe.watchdog_warned     = false
-    failsafe.auto_surface_active = false
-    failsafe.missed_heartbeats   = 0
-    failsafe.heartbeat_awaiting  = false
+    failsafe.was_armed            = false
+    failsafe.watchdog_tripped     = true
+    failsafe.watchdog_warned      = false
+    failsafe.auto_surface_active  = false
+    failsafe.surface_disarm_tried = false
+    failsafe.missed_heartbeats    = 0
+    failsafe.heartbeat_awaiting   = false
+end
+
+local function request_mode_throttled(target_mode, now)
+    if target_mode ~= vehicle:get_mode() then
+        if target_mode ~= failsafe.last_requested_mode
+           or elapsed_ms(now, failsafe.last_mode_change_ms) >= C.MODE_RETRY_INTERVAL_MS then
+            failsafe.last_requested_mode = target_mode
+            failsafe.last_mode_change_ms = now
+            safe_set_mode(target_mode)
+        end
+    else
+        failsafe.last_requested_mode = target_mode
+    end
 end
 
 local function set_override(channel, pwm)
@@ -413,6 +433,7 @@ local function on_topside_activity(now)
     failsafe.missed_heartbeats = 0
     if failsafe.auto_surface_active then
         failsafe.auto_surface_active = false
+        failsafe.surface_disarm_tried = false
         neutralize_controls()
         failsafe.last_override_ms = now
         gcs:send_text(6, "CAN failsafe: link restored, auto-surface cancelled")
@@ -583,6 +604,25 @@ function param_io.refresh_caches(name)
     end
 end
 
+local ARMED_PROTECTED_PATTERNS = {
+    "^MOT_%d+_DIRECTION$",
+    "^SERVO%d+_FUNCTION$",
+    "^SERVO%d+_REVERSED$",
+    "^RCMAP_",
+    "^FRAME_CONFIG$",
+    "^AHRS_ORIENTATION$",
+    "^CUST_ROT",
+}
+
+local function is_armed_protected_param(name)
+    for i = 1, #ARMED_PROTECTED_PATTERNS do
+        if name:match(ARMED_PROTECTED_PATTERNS[i]) then
+            return true
+        end
+    end
+    return false
+end
+
 function param_io.handle(data, dlc)
     if dlc < 1 then
         param_io.send_reply(0, C.PARAM_INVALID_VALUE, 0.0)
@@ -648,15 +688,7 @@ function param_io.handle(data, dlc)
     end
 
     -- SET (7 bytes): armed guard on motor direction, servo outputs, RC map, frame & board orientation
-    if arming:is_armed() and (
-        name:match("^MOT_%d+_DIRECTION$") or
-        name:match("^SERVO%d+_FUNCTION$") or
-        name:match("^SERVO%d+_REVERSED$") or
-        name:match("^RCMAP_") or
-        name == "FRAME_CONFIG" or
-        name == "AHRS_ORIENTATION" or
-        name:match("^CUST_ROT")
-    ) then
+    if arming:is_armed() and is_armed_protected_param(name) then
         gcs:send_text(4, "CAN bridge: disarm before changing " .. name)
         param_io.send_reply(seq, C.PARAM_DISARM_REQUIRED, cur)
         return
@@ -707,6 +739,9 @@ local function handle_baro_depth_frame(frame)
 
     local temp_cc = frame:data(4) + frame:data(5) * 256
     if temp_cc >= 32768 then temp_cc = temp_cc - 65536 end
+    if temp_cc < C.BARO_MIN_TEMP_CC or temp_cc > C.BARO_MAX_TEMP_CC then
+        return
+    end
 
     if baro and baro.handle_external_water then
         pcall(baro.handle_external_water, baro, press_dmbar * 10.0, temp_cc / 100.0)
@@ -794,8 +829,57 @@ function imu.handle_config(data, dlc, now)
 end
 
 -- ==============================================================================
--- Frame Dispatcher
+-- Frame Handlers & Dispatcher
 -- ==============================================================================
+local function handle_arm(data, dlc, now)
+    if motor_test.active then
+        gcs:send_text(4, "CAN bridge: cannot arm while motor test active")
+        send_arm_resp(false)
+        return
+    end
+    neutralize_controls()
+    failsafe.last_requested_mode = -1
+    if dlc >= 1 then
+        local req_mode = data[1]
+        if req_mode == 0 or req_mode == 2 or req_mode == 19 then
+            safe_set_mode(req_mode)
+        end
+    else
+        local mode = vehicle:get_mode()
+        if not mode or mode == 19 then
+            safe_set_mode(0)
+        end
+    end
+    safe_arm()
+
+    local armed = arming:is_armed()
+    if armed then
+        reset_armed_timers(now)
+        failsafe.was_armed = true
+        gcs:send_text(6, "CAN bridge: armed in mode " .. tostring(vehicle:get_mode()))
+    else
+        clear_control_overrides()
+        gcs:send_text(3, "CAN bridge: arming rejected (check ARMING_SKIPCHK & safety)")
+    end
+    send_arm_resp(armed)
+end
+
+local function handle_disarm()
+    cancel_motor_test()
+    local disarmed = disarm_and_cleanup()
+    failsafe.watchdog_tripped = true
+    send_u8(C.TX_DISARM_THRUSTERS, disarmed and 1 or 0)
+    gcs:send_text(disarmed and 6 or 3, disarmed and "CAN bridge: disarmed" or "CAN bridge: disarm failed")
+end
+
+local function handle_drive(rx_id, data, dlc, now)
+    if motor_test.active then return end
+    request_mode_throttled(DRIVE_ID_TO_MODE[rx_id], now)
+    if dlc >= C.CONTROL_DLC and arming:is_armed() then
+        handle_controller_values(data, now)
+    end
+end
+
 local function handle_frame(frame, dev, now)
     -- Filter out extended 29-bit frames (DroneCAN traffic), error frames, and RTRs
     if frame:isExtended() or frame:isErrorFrame() or frame:isRemoteTransmissionRequest() then
@@ -824,79 +908,18 @@ local function handle_frame(frame, dev, now)
         rx_data[i + 1] = frame:data(i)
     end
 
-    -- 1. Health Ping / Heartbeat ACK / Connection Check
     if rx_id == C.RX_HEALTH then
         if dlc == 0 or rx_data[1] ~= C.HEALTH_ROV_PING then
             send_health_status(C.HEALTH_GUI_PROBE)
         end
-
-    -- 2. Arm Thrusters
     elseif rx_id == C.RX_ARM_THRUSTERS then
-        if motor_test.active then
-            gcs:send_text(4, "CAN bridge: cannot arm while motor test active")
-            send_arm_resp(false)
-            return
-        end
-        neutralize_controls()
-        failsafe.last_requested_mode = -1
-        if dlc >= 1 then
-            local req_mode = rx_data[1]
-            if req_mode == 0 or req_mode == 2 or req_mode == 19 then
-                safe_set_mode(req_mode)
-            end
-        else
-            local mode = vehicle:get_mode()
-            if not mode or mode == 19 then
-                safe_set_mode(0)
-            end
-        end
-        safe_arm()
-
-        local armed = arming:is_armed()
-        if armed then
-            reset_armed_timers(now)
-            failsafe.was_armed = true
-            gcs:send_text(6, "CAN bridge: armed in mode " .. tostring(vehicle:get_mode()))
-        else
-            clear_control_overrides()
-            gcs:send_text(3, "CAN bridge: arming rejected (check ARMING_SKIPCHK & safety)")
-        end
-        send_arm_resp(armed)
-
-    -- 3. Disarm Thrusters
+        handle_arm(rx_data, dlc, now)
     elseif rx_id == C.RX_DISARM_THRUSTERS then
-        cancel_motor_test()
-        local disarmed = disarm_and_cleanup()
-        failsafe.watchdog_tripped = true
-        send_u8(C.TX_DISARM_THRUSTERS, disarmed and 1 or 0)
-        gcs:send_text(disarmed and 6 or 3, disarmed and "CAN bridge: disarmed" or "CAN bridge: disarm failed")
-
-    -- 4. Driving / Flight Mode Selection (IDs 90=MANUAL, 100=STABILIZE, 110=ALT_HOLD)
-    --    dlc == 0 switches mode only (no stick glitch); dlc >= 6 also applies RC overrides when armed.
+        handle_disarm()
     elseif DRIVE_ID_TO_MODE[rx_id] ~= nil then
-        if not motor_test.active then
-            local target_mode = DRIVE_ID_TO_MODE[rx_id]
-            if target_mode ~= vehicle:get_mode() then
-                if target_mode ~= failsafe.last_requested_mode
-                   or elapsed_ms(now, failsafe.last_mode_change_ms) >= C.MODE_RETRY_INTERVAL_MS then
-                    failsafe.last_requested_mode = target_mode
-                    failsafe.last_mode_change_ms = now
-                    safe_set_mode(target_mode)
-                end
-            else
-                failsafe.last_requested_mode = target_mode
-            end
-
-            if dlc >= C.CONTROL_DLC and arming:is_armed() then
-                handle_controller_values(rx_data, now)
-            end
-        end
-
-    -- 5. Unified Generic ArduSub Parameter Get/Set (ID 120 -> 121)
+        handle_drive(rx_id, rx_data, dlc, now)
     elseif rx_id == C.RX_PARAM then
         param_io.handle(rx_data, dlc)
-
-    -- 6. Direct Motor Test (Bench Thruster Test, ID 170 -> 171)
     elseif rx_id == C.RX_TEST_MOTOR then
         if dlc == C.MOTOR_TEST_DLC then
             handle_motor_test(rx_data, now)
@@ -904,8 +927,6 @@ local function handle_frame(frame, dev, now)
             gcs:send_text(3, "CAN bridge: motor test payload must be 7 bytes")
             send_u8(C.TX_TEST_MOTOR, 0)
         end
-
-    -- 7. Get/Set AHRS IMU Telemetry Stream Config (ID 180 -> 181)
     elseif rx_id == C.RX_IMU_CONFIG then
         imu.handle_config(rx_data, dlc, now)
     end
@@ -995,7 +1016,8 @@ local function update_body()
                     if failsafe.missed_heartbeats >= C.MAX_MISSED_HEARTBEATS and not failsafe.auto_surface_active then
                         failsafe.auto_surface_active = true
                         failsafe.auto_surface_start_ms = now
-                        failsafe.last_requested_mode = -1
+                        failsafe.surface_disarm_tried = false
+                        failsafe.last_requested_mode = 0
                         failsafe.last_mode_change_ms = now
                         safe_set_mode(0) -- STABILIZE to keep level while surfacing
                         apply_surface_controls()
@@ -1011,14 +1033,22 @@ local function update_body()
             -- 3. Failsafe Output (Auto-Surface or Neutral Hold; refreshed every OVERRIDE_REFRESH_MS)
             if failsafe.auto_surface_active then
                 if elapsed_ms(now, failsafe.auto_surface_start_ms) >= C.MAX_SURFACE_DURATION_MS then
-                    disarm_and_cleanup()
-                    gcs:send_text(4, "CAN failsafe: auto-surface max duration reached, disarmed")
-                else
-                    if vehicle:get_mode() ~= 0
-                       and elapsed_ms(now, failsafe.last_mode_change_ms) >= C.MODE_RETRY_INTERVAL_MS then
-                        failsafe.last_mode_change_ms = now
-                        safe_set_mode(0)
+                    if not failsafe.surface_disarm_tried
+                       or elapsed_ms(now, failsafe.last_disarm_retry_ms) >= C.DISARM_RETRY_INTERVAL_MS then
+                        failsafe.surface_disarm_tried = true
+                        failsafe.last_disarm_retry_ms = now
+                        failsafe.last_override_ms = now
+                        if disarm_and_cleanup() then
+                            gcs:send_text(4, "CAN failsafe: auto-surface max duration reached, disarmed")
+                        else
+                            gcs:send_text(3, "CAN failsafe: auto-surface disarm failed, retrying (controls neutralized)")
+                        end
+                    elseif elapsed_ms(now, failsafe.last_override_ms) >= C.OVERRIDE_REFRESH_MS then
+                        neutralize_controls()
+                        failsafe.last_override_ms = now
                     end
+                else
+                    request_mode_throttled(0, now)
                     if elapsed_ms(now, failsafe.last_override_ms) >= C.OVERRIDE_REFRESH_MS then
                         apply_surface_controls()
                         failsafe.last_override_ms = now

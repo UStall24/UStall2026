@@ -181,30 +181,55 @@ def main() -> int:
         return run_self_test()
 
     can_bus = None
+    can_mod = None
     sensor: Optional[MS5837_02BA] = None
 
     if not args.sim:
-        import can
+        import can as can_mod
 
         sensor = MS5837_02BA(i2c_bus=args.i2c_bus)
-        sensor.init()
-        can_bus = can.interface.Bus(channel=args.can_channel, interface="socketcan")
+        for attempt in range(1, 6):
+            try:
+                sensor.init()
+                break
+            except Exception as exc:
+                print(f"[MS5837] Init attempt {attempt}/5 failed: {exc}", file=sys.stderr)
+                if attempt == 5:
+                    raise
+                time.sleep(0.5)
+
+        can_bus = can_mod.interface.Bus(channel=args.can_channel, interface="socketcan")
         print(f"[CAN] Publishing MS5837-02BA01 on {args.can_channel} ID {CAN_ID_BARO_DEPTH} at {args.rate_hz:.1f} Hz")
     else:
         print(f"[SIM] Simulating MS5837-02BA01 at {args.rate_hz:.1f} Hz (Ctrl+C to stop)")
 
-    # Auto-zero surface pressure from initial 5 samples if --surface-mbar == 0
+    # Auto-zero surface pressure from initial 5 valid samples if --surface-mbar == 0
     surface_mbar = args.surface_mbar
     if surface_mbar <= 0.0:
         if sensor is not None:
-            samples = [sensor.read()[0] for _ in range(5)]
-            surface_mbar = sum(samples) / len(samples)
+            samples: list[float] = []
+            for _ in range(10):
+                try:
+                    p_mbar, _ = sensor.read()
+                    if 850.0 <= p_mbar <= 1150.0:
+                        samples.append(p_mbar)
+                        if len(samples) >= 5:
+                            break
+                except Exception as exc:
+                    print(f"[MS5837] Auto-zero sample error: {exc}", file=sys.stderr)
+                time.sleep(0.05)
+            if samples:
+                surface_mbar = sum(samples) / len(samples)
+            else:
+                surface_mbar = 1013.25
+                print("[MS5837] Warning: auto-zero failed or sensor submerged; defaulting to 1013.25 mbar", file=sys.stderr)
         else:
             surface_mbar = 1013.25
         print(f"[MS5837] Surface reference pressure: {surface_mbar:.2f} mbar")
 
     period_s = 1.0 / max(1.0, args.rate_hz)
     t0 = time.monotonic()
+    last_can_err_t = -10.0
 
     try:
         while True:
@@ -226,11 +251,14 @@ def main() -> int:
 
             payload = pack_can_185(depth_m, pressure_mbar, temp_c, healthy)
 
-            if can_bus is not None:
-                import can
-
-                msg = can.Message(arbitration_id=CAN_ID_BARO_DEPTH, data=payload, is_extended_id=False)
-                can_bus.send(msg)
+            if can_bus is not None and can_mod is not None:
+                try:
+                    msg = can_mod.Message(arbitration_id=CAN_ID_BARO_DEPTH, data=payload, is_extended_id=False)
+                    can_bus.send(msg)
+                except Exception as exc:
+                    if tick_start - last_can_err_t >= 2.0:
+                        last_can_err_t = tick_start
+                        print(f"[CAN] Send error (will retry): {exc}", file=sys.stderr)
             else:
                 print(
                     f"[SIM] ID={CAN_ID_BARO_DEPTH} depth={depth_m:+.2f}m "
