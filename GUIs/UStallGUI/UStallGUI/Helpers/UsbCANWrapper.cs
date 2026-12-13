@@ -2,6 +2,7 @@ using System;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO.Ports;
 using System.Text;
 using System.Threading;
@@ -45,6 +46,13 @@ namespace UStallGUI.Helpers
     {
         private const CanusbSpeed Speed = CanusbSpeed.CANUSB_SPEED_125000;
         private const int MaxRxBufferBytes = 4096;
+        // Waveshare USB-CAN-A (CH340 @ 2 Mbps UART -> 125 kbps CAN) has no UART flow control
+        // and minimal internal TX buffering. A worst-case 8-byte 11-bit CAN frame takes ~1.1 ms
+        // on a 125 kbps bus; pacing TX frames prevents adapter buffer overruns during
+        // multi-frame bursts (such as chunked parameter transfers) and concurrent traffic.
+        private const double MinTxFrameIntervalMs = 4.0;
+        private static readonly long MinTxFrameIntervalTicks =
+            (long)(Stopwatch.Frequency * (MinTxFrameIntervalMs / 1000.0));
         private static readonly byte[] HeartbeatAckPayload = new byte[] { 2 };
 
         private readonly object _connectLock = new();
@@ -53,6 +61,7 @@ namespace UStallGUI.Helpers
         private readonly object _cbLock = new();
         private readonly SemaphoreSlim _paramLock = new(1, 1);
         private byte _paramSeq = 0;
+        private long _lastTxTimestamp = 0;
 
         // Reusable buffers to avoid per-frame GC churn on hot TX/RX paths
         private readonly byte[] _txFrameBuf = new byte[13];
@@ -232,6 +241,7 @@ namespace UStallGUI.Helpers
                         CanusbMode.CANUSB_MODE_NORMAL,
                         CanusbFrameType.CANUSB_FRAME_STANDARD
                     );
+                    _lastTxTimestamp = Stopwatch.GetTimestamp();
                 }
 
                 PrintSettings();
@@ -321,7 +331,7 @@ namespace UStallGUI.Helpers
         public Task<PixhawkParamResult> SetParamAsync(string paramName, float value, bool saveToFlash = true, int timeoutMs = 400, CancellationToken cancellationToken = default) =>
             ExecuteParamAsync(paramName, isSet: true, value, saveToFlash, timeoutMs, cancellationToken);
 
-        private async Task<PixhawkParamResult> ExecuteParamAsync(
+        private Task<PixhawkParamResult> ExecuteParamAsync(
             string paramName,
             bool isSet,
             float value,
@@ -330,21 +340,35 @@ namespace UStallGUI.Helpers
             CancellationToken cancellationToken)
         {
             if (!IsOpen)
-                return new PixhawkParamResult(false, 0f, PixhawkParamStatus.NotConnected);
+                return Task.FromResult(new PixhawkParamResult(false, 0f, PixhawkParamStatus.NotConnected));
 
             string normalized = (paramName ?? string.Empty).Trim().ToUpperInvariant();
             if (!PixhawkParamsFileHelper.IsValidParamName(normalized))
-                return new PixhawkParamResult(false, 0f, PixhawkParamStatus.InvalidValue);
+                return Task.FromResult(new PixhawkParamResult(false, 0f, PixhawkParamStatus.InvalidValue));
 
             if (isSet && !float.IsFinite(value))
-                return new PixhawkParamResult(false, 0f, PixhawkParamStatus.InvalidValue);
+                return Task.FromResult(new PixhawkParamResult(false, 0f, PixhawkParamStatus.InvalidValue));
 
             byte[] nameBytes = Encoding.ASCII.GetBytes(normalized);
 
-            await _paramLock.WaitAsync(cancellationToken);
+            // Run off the caller's SynchronizationContext so TX pacing never blocks the WPF UI thread
+            return Task.Run(
+                () => ExecuteParamCoreAsync(nameBytes, isSet, value, saveToFlash, timeoutMs, cancellationToken),
+                cancellationToken);
+        }
+
+        private async Task<PixhawkParamResult> ExecuteParamCoreAsync(
+            byte[] nameBytes,
+            bool isSet,
+            float value,
+            bool saveToFlash,
+            int timeoutMs,
+            CancellationToken cancellationToken)
+        {
+            await _paramLock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                const int maxAttempts = 2;
+                const int maxAttempts = 3;
                 PixhawkParamResult lastResult = new(false, 0f, PixhawkParamStatus.Timeout);
 
                 for (int attempt = 0; attempt < maxAttempts; attempt++)
@@ -392,7 +416,7 @@ namespace UStallGUI.Helpers
                         execFrame,
                         timeoutMs,
                         data => data.Length >= 6 && data[0] == seq,
-                        cancellationToken);
+                        cancellationToken).ConfigureAwait(false);
 
                     if (resp.Length < 6)
                     {
@@ -405,7 +429,7 @@ namespace UStallGUI.Helpers
                         lastResult = new PixhawkParamResult(status == PixhawkParamStatus.Ok, confirmed, status);
                     }
 
-                    // Retry once on transient bus drops (Timeout or Incomplete chunk transfer)
+                    // Retry on transient bus drops (Timeout or Incomplete chunk transfer)
                     if (lastResult.Ok ||
                         (lastResult.Status != PixhawkParamStatus.Timeout && lastResult.Status != PixhawkParamStatus.Incomplete))
                     {
@@ -413,7 +437,7 @@ namespace UStallGUI.Helpers
                     }
 
                     if (attempt + 1 < maxAttempts)
-                        await Task.Delay(20, cancellationToken);
+                        await Task.Delay(25, cancellationToken).ConfigureAwait(false);
                 }
 
                 return lastResult;
@@ -669,6 +693,23 @@ namespace UStallGUI.Helpers
             }
         }
 
+        private void WaitForTxPacing()
+        {
+            long last = _lastTxTimestamp;
+            if (last == 0)
+                return;
+
+            long target = last + MinTxFrameIntervalTicks;
+            if (Stopwatch.GetTimestamp() >= target)
+                return;
+
+            var spinner = new SpinWait();
+            while (Stopwatch.GetTimestamp() < target)
+            {
+                spinner.SpinOnce();
+            }
+        }
+
         public bool SendFrame(ushort txId, byte[]? data = null)
         {
             data ??= Array.Empty<byte>();
@@ -681,7 +722,11 @@ namespace UStallGUI.Helpers
                 if (port == null || !port.IsOpen)
                     return false;
 
-                return UsbCAN.SendDataFrame(port, CanusbFrameType.CANUSB_FRAME_STANDARD, idLsb, idMsb, data, data.Length, _txFrameBuf) == 0;
+                WaitForTxPacing();
+                bool ok = UsbCAN.SendDataFrame(port, CanusbFrameType.CANUSB_FRAME_STANDARD, idLsb, idMsb, data, data.Length, _txFrameBuf) == 0;
+                if (ok)
+                    _lastTxTimestamp = Stopwatch.GetTimestamp();
+                return ok;
             }
         }
 
