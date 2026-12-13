@@ -155,6 +155,34 @@ namespace UStallGUI.ViewModel
             EnsurePollingStarted();
         }
 
+        public bool IsAutoYawActive => _autoYawActive;
+
+        /// <summary>
+        /// Called by TelemetryViewModel when stopping its own IMU stream (e.g. tab switch or manual stop).
+        /// If physical auto-yaw is currently active, transfers stream ownership to auto-yaw (downgrading to
+        /// 20 Hz Attitude-only) so the rotation is not aborted by stale yaw telemetry.
+        /// Returns true if auto-yaw kept the IMU stream alive (caller should not stop the stream).
+        /// </summary>
+        public bool TakeImuStreamOwnershipIfAutoYawActive()
+        {
+            bool taken = false;
+            lock (_autoYawLock)
+            {
+                if (_autoYawActive)
+                {
+                    _autoYawEnabledImuStream = true;
+                    taken = true;
+                }
+            }
+
+            if (taken && can != null && can.IsOpen)
+            {
+                can.SendFrame((ushort)SendAddressesControlUnit.ImuConfig, ImuStartAttitudePayload);
+            }
+
+            return taken;
+        }
+
         public void CancelAutoYawRotation(string? reason = null)
         {
             bool shouldStopImu = false;

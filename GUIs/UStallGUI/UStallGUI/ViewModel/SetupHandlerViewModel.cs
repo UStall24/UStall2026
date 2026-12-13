@@ -633,7 +633,7 @@ namespace UStallGUI.ViewModel
                 MainWindowViewModel.Instance?.UpdateConnectionStatusLCE(LceConnectionStatus.Connecting);
 
                 // Single Health probe (ID 40 -> 41) verifies link AND syncs armed state + active mode
-                bool ok = await can.TestConnectionAsync(500);
+                bool ok = await can!.TestConnectionAsync(500);
 
                 // If the port was already open (e.g. wedged CH340 USB-serial adapter) and didn't reply, force-reopen once
                 if (!ok && wasAlreadyOpen)

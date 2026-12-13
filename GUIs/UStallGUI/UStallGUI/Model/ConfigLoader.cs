@@ -25,7 +25,7 @@ namespace UStallGUI.Model
             }
 
             // Load the configuration from the file
-            T loadedValues = null;
+            T? loadedValues = null;
             try
             {
                 var json = File.ReadAllText(path);

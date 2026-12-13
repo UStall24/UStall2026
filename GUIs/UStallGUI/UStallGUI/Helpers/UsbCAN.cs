@@ -104,7 +104,7 @@ namespace UStallGUI.Helpers
             return FrameSend(sp, dataFrame, frameLen) < 0 ? -1 : 0;
         }
 
-        public static SerialPort AdapterInit(string portName)
+        public static SerialPort? AdapterInit(string portName)
         {
             try
             {
@@ -124,7 +124,7 @@ namespace UStallGUI.Helpers
             }
         }
 
-        public static string FindComPortByName(string namePart)
+        public static string? FindComPortByName(string namePart)
         {
             using var searcher = new ManagementObjectSearcher(
                 "SELECT Name FROM Win32_PnPEntity WHERE Name LIKE '%(COM%'");

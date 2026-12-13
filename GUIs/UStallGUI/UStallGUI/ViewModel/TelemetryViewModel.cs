@@ -353,7 +353,7 @@ namespace UStallGUI.ViewModel
                 if (IsStreaming)
                 {
                     IsStreaming = false;
-                    if (_can.IsOpen)
+                    if (_can.IsOpen && ControllerHandlerViewModel.Instance?.TakeImuStreamOwnershipIfAutoYawActive() != true)
                     {
                         _can.SendFrame((ushort)SendAddressesControlUnit.ImuConfig, new byte[] { 0, ImuMaskAll });
                     }
@@ -411,7 +411,10 @@ namespace UStallGUI.ViewModel
             {
                 _userPaused = true;
                 IsStreaming = false;
-                await ApplyStreamConfigAsync(0, ImuMaskAll);
+                if (ControllerHandlerViewModel.Instance?.TakeImuStreamOwnershipIfAutoYawActive() != true)
+                {
+                    await ApplyStreamConfigAsync(0, ImuMaskAll);
+                }
             }
             else
             {

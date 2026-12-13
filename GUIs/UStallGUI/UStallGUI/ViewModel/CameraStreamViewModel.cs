@@ -514,7 +514,7 @@ namespace UStallGUI.ViewModel
                     Console.WriteLine($"[FFmpeg Extract] 7z archive contains {archive.Entries.Count()} entries. Searching for 'ffmpeg.exe'...");
 
                     var ffmpegEntry = archive.Entries.FirstOrDefault(e =>
-                        !e.IsDirectory && Path.GetFileName(e.Key).Equals("ffmpeg.exe", StringComparison.OrdinalIgnoreCase));
+                        !e.IsDirectory && string.Equals(Path.GetFileName(e.Key), "ffmpeg.exe", StringComparison.OrdinalIgnoreCase));
 
                     if (ffmpegEntry == null)
                     {
