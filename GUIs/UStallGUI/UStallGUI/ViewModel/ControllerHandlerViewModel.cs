@@ -40,6 +40,228 @@ namespace UStallGUI.ViewModel
         private readonly object _pollingLock = new();
         private bool isPollingTaskRunning = false;
 
+        // --- Closed-Loop Physical Yaw Rotation on FWD Reference Change ---
+        private const double AutoYawToleranceDeg = 3.0;
+        private const double AutoYawMinNorm = 0.14;
+        private const double AutoYawMaxNorm = 0.55;
+        private const double AutoYawPilotOverrideDeadband = 0.12;
+        private const int AutoYawSettleMs = 150;
+        private const int AutoYawAcquireTimeoutMs = 1000;
+        private const int AutoYawStaleTelemetryMs = 800;
+        private const int AutoYawMaxDurationMs = 8000;
+        private static readonly byte[] ImuStartAttitudePayload = { 20, 1 }; // 20 Hz, Attitude only
+        private static readonly byte[] ImuStopPayload = { 0, 7 };
+
+        private readonly object _autoYawLock = new();
+        private volatile bool _autoYawActive;
+        private bool _autoYawHasTarget;
+        private bool _autoYawEnabledImuStream;
+        private double _autoYawTargetDeg;
+        private double _autoYawPendingDeltaDeg;
+        private DateTime _autoYawStartUtc;
+        private DateTime? _autoYawSettledSinceUtc;
+        private double _latestYawDeg;
+        private DateTime _lastAttitudeUtc = DateTime.MinValue;
+
+        private void OnImuAttitudeReceived(ImuAttitudeSample sample)
+        {
+            lock (_autoYawLock)
+            {
+                _latestYawDeg = sample.YawDeg;
+                _lastAttitudeUtc = DateTime.UtcNow;
+            }
+        }
+
+        private static double WrapAngle180(double deg)
+        {
+            deg %= 360.0;
+            if (deg > 180.0) deg -= 360.0;
+            else if (deg <= -180.0) deg += 360.0;
+            return deg;
+        }
+
+        public void RequestAutoYawRotation(double deltaYawDeg, string targetThrusterName)
+        {
+            if (Math.Abs(deltaYawDeg) < 0.1)
+                return;
+
+            if (can == null || !can.IsOpen)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox($"Physical FWD rotation to {targetThrusterName} skipped: USB-CAN adapter not connected.");
+                return;
+            }
+
+            if (!(SetupHandlerViewModel.Instance?.IsArmed ?? false))
+            {
+                MainWindowViewModel.Instance?.LogToControlBox($"Physical FWD rotation to {targetThrusterName} skipped: ROV is disarmed.");
+                return;
+            }
+
+            if (!sendControllerValues)
+            {
+                MainWindowViewModel.Instance?.LogToControlBox($"Physical FWD rotation to {targetThrusterName} skipped: Control Input is paused.");
+                return;
+            }
+
+            bool needImuStream = false;
+            DateTime now = DateTime.UtcNow;
+
+            lock (_autoYawLock)
+            {
+                if (_autoYawActive && _autoYawHasTarget)
+                {
+                    _autoYawTargetDeg = WrapAngle180(_autoYawTargetDeg + deltaYawDeg);
+                    _autoYawStartUtc = now;
+                    _autoYawSettledSinceUtc = null;
+                }
+                else if (_autoYawActive)
+                {
+                    _autoYawPendingDeltaDeg = WrapAngle180(_autoYawPendingDeltaDeg + deltaYawDeg);
+                    _autoYawStartUtc = now;
+                    _autoYawSettledSinceUtc = null;
+                }
+                else
+                {
+                    _autoYawActive = true;
+                    _autoYawStartUtc = now;
+                    _autoYawSettledSinceUtc = null;
+
+                    if ((now - _lastAttitudeUtc).TotalMilliseconds <= 300)
+                    {
+                        _autoYawTargetDeg = WrapAngle180(_latestYawDeg + deltaYawDeg);
+                        _autoYawHasTarget = true;
+                    }
+                    else
+                    {
+                        _autoYawHasTarget = false;
+                        _autoYawPendingDeltaDeg = deltaYawDeg;
+                    }
+                }
+
+                if (TelemetryViewModel.Instance?.IsStreaming != true && !_autoYawEnabledImuStream)
+                {
+                    _autoYawEnabledImuStream = true;
+                    needImuStream = true;
+                }
+            }
+
+            if (needImuStream)
+            {
+                can.SendFrame((ushort)SendAddressesControlUnit.ImuConfig, ImuStartAttitudePayload);
+            }
+
+            string dir = deltaYawDeg > 0 ? "CW" : "CCW";
+            MainWindowViewModel.Instance?.LogToControlBox($"Rotating ROV physically {Math.Abs(deltaYawDeg):0}° {dir} to align {targetThrusterName}...");
+            EnsurePollingStarted();
+        }
+
+        public void CancelAutoYawRotation(string? reason = null)
+        {
+            bool shouldStopImu = false;
+            bool wasActive;
+
+            lock (_autoYawLock)
+            {
+                wasActive = _autoYawActive;
+                _autoYawActive = false;
+                _autoYawHasTarget = false;
+                _autoYawSettledSinceUtc = null;
+                if (_autoYawEnabledImuStream)
+                {
+                    _autoYawEnabledImuStream = false;
+                    shouldStopImu = true;
+                }
+            }
+
+            if (shouldStopImu && TelemetryViewModel.Instance?.IsStreaming != true && can != null && can.IsOpen)
+            {
+                can.SendFrame((ushort)SendAddressesControlUnit.ImuConfig, ImuStopPayload);
+            }
+
+            if (wasActive && !string.IsNullOrEmpty(reason))
+            {
+                MainWindowViewModel.Instance?.LogToControlBox(reason);
+            }
+        }
+
+        private byte ApplyAutoYawIfActive(byte manualYaw)
+        {
+            if (!_autoYawActive)
+                return manualYaw;
+
+            if (Math.Abs(ByteToNorm(manualYaw)) > AutoYawPilotOverrideDeadband)
+            {
+                CancelAutoYawRotation("Physical FWD rotation cancelled by pilot yaw input.");
+                return manualYaw;
+            }
+
+            string? cancelReason = null;
+            byte resultYaw = 127;
+            DateTime now = DateTime.UtcNow;
+
+            lock (_autoYawLock)
+            {
+                if (!_autoYawActive)
+                    return manualYaw;
+
+                if (!_autoYawHasTarget)
+                {
+                    if (_lastAttitudeUtc >= _autoYawStartUtc || (now - _lastAttitudeUtc).TotalMilliseconds <= 300)
+                    {
+                        _autoYawTargetDeg = WrapAngle180(_latestYawDeg + _autoYawPendingDeltaDeg);
+                        _autoYawHasTarget = true;
+                    }
+                    else if ((now - _autoYawStartUtc).TotalMilliseconds > AutoYawAcquireTimeoutMs)
+                    {
+                        cancelReason = "Physical FWD rotation cancelled: no AHRS yaw telemetry received.";
+                    }
+                    else
+                    {
+                        return 127;
+                    }
+                }
+
+                if (cancelReason == null)
+                {
+                    if ((now - _lastAttitudeUtc).TotalMilliseconds > AutoYawStaleTelemetryMs)
+                    {
+                        cancelReason = "Physical FWD rotation cancelled: AHRS yaw telemetry timed out.";
+                    }
+                    else if ((now - _autoYawStartUtc).TotalMilliseconds > AutoYawMaxDurationMs)
+                    {
+                        cancelReason = "Physical FWD rotation timed out before reaching target heading.";
+                    }
+                    else
+                    {
+                        double errDeg = WrapAngle180(_autoYawTargetDeg - _latestYawDeg);
+                        if (Math.Abs(errDeg) <= AutoYawToleranceDeg)
+                        {
+                            _autoYawSettledSinceUtc ??= now;
+                            if ((now - _autoYawSettledSinceUtc.Value).TotalMilliseconds >= AutoYawSettleMs)
+                            {
+                                cancelReason = $"Physical FWD rotation complete (yaw {_latestYawDeg:0.0}°).";
+                            }
+                            resultYaw = 127;
+                        }
+                        else
+                        {
+                            _autoYawSettledSinceUtc = null;
+                            double mag = Math.Clamp(Math.Abs(errDeg) / 45.0, AutoYawMinNorm, AutoYawMaxNorm);
+                            resultYaw = NormToByte(Math.Sign(errDeg) * mag);
+                        }
+                    }
+                }
+            }
+
+            if (cancelReason != null)
+            {
+                CancelAutoYawRotation(cancelReason);
+                return 127;
+            }
+
+            return resultYaw;
+        }
+
         private void EnsurePollingStarted()
         {
             lock (_pollingLock)
@@ -55,6 +277,7 @@ namespace UStallGUI.ViewModel
 
         public void StopPolling()
         {
+            CancelAutoYawRotation();
             lock (_pollingLock)
             {
                 keepPolling = false;
@@ -87,6 +310,7 @@ namespace UStallGUI.ViewModel
         {
             Instance = this;
             this.can = can;
+            this.can.ImuAttitudeReceived += OnImuAttitudeReceived;
             ConnectToController = new RelayCommand(() => SetController(0));
         }
 
@@ -223,9 +447,22 @@ namespace UStallGUI.ViewModel
                         }
                     }
 
-                    if (CurrentControllerModel.Controller != null || EnableKeyboardInput)
+                    if (_autoYawActive)
+                    {
+                        var setup = SetupHandlerViewModel.Instance;
+                        if (can == null || !can.IsOpen || !sendControllerValues || !(setup?.IsArmed ?? false))
+                        {
+                            CancelAutoYawRotation("Physical FWD rotation stopped (disarmed or control paused).");
+                        }
+                    }
+
+                    if (CurrentControllerModel.Controller != null || EnableKeyboardInput || _autoYawActive)
                     {
                         SendDriveFrameIfReady();
+                    }
+                    else
+                    {
+                        break;
                     }
 
                     OnPropertyChanged(nameof(CurrentControllerModel));
@@ -241,7 +478,7 @@ namespace UStallGUI.ViewModel
                 lock (_pollingLock)
                 {
                     isPollingTaskRunning = false;
-                    if (keepPolling && (CurrentControllerModel.Controller != null || EnableKeyboardInput))
+                    if (keepPolling && (CurrentControllerModel.Controller != null || EnableKeyboardInput || _autoYawActive))
                     {
                         isPollingTaskRunning = true;
                         _ = Task.Run(ControllerTimerCallback);
@@ -330,7 +567,7 @@ namespace UStallGUI.ViewModel
                     {
                         EnsurePollingStarted();
                     }
-                    else if (CurrentControllerModel.Controller == null)
+                    else if (CurrentControllerModel.Controller == null && !_autoYawActive)
                     {
                         StopPolling();
                     }
@@ -338,7 +575,14 @@ namespace UStallGUI.ViewModel
             }
         }
 
-        private const double Sin120 = 0.8660254037844386;
+        private const double Sin60 = 0.8660254037844386;
+
+        // Indexed by 60° CCW step from M6: 0=M6 (0°), 1=M1 (60°), 2=M2 (120°), 3=M3 (180°), 4=M4 (240°), 5=M5 (300°)
+        private static readonly double[] CosStep = { 1.0, 0.5, -0.5, -1.0, -0.5, 0.5 };
+        private static readonly double[] SinStep = { 0.0, Sin60, Sin60, 0.0, -Sin60, -Sin60 };
+        // Exact horizontal anisotropic terms: (sqrt(3)/2)*sin(a) and -(2/sqrt(3))*sin(a)
+        private static readonly double[] HorzFLStep = { 0.0, 0.75, 0.75, 0.0, -0.75, -0.75 };
+        private static readonly double[] HorzLFStep = { 0.0, -1.0, -1.0, 0.0, 1.0, 1.0 };
 
         private static double ByteToNorm(byte value) =>
             (value >= 126 && value <= 129) ? 0.0 : (value - 127.5) / 127.5;
@@ -363,7 +607,7 @@ namespace UStallGUI.ViewModel
             byte fb = ResolveMapping(ControllerMappings[0].SelectedIndex);    // Forward/Backward
             byte lr = ResolveMapping(ControllerMappings[1].SelectedIndex);    // Left/Right
             byte ud = (byte)Math.Clamp(ResolveMapping(ControllerMappings[2].SelectedIndex) + CurrentControllerModel.UpDownOffset, 0, 255); // Up/Down
-            byte yaw = ResolveMapping(ControllerMappings[3].SelectedIndex);   // Yaw
+            byte yaw = ApplyAutoYawIfActive(ResolveMapping(ControllerMappings[3].SelectedIndex)); // Yaw
             byte pitch = ResolveMapping(ControllerMappings[4].SelectedIndex); // Pitch
             byte roll = ResolveMapping(ControllerMappings[5].SelectedIndex);  // Roll
 
@@ -371,7 +615,7 @@ namespace UStallGUI.ViewModel
             _drivePayload[3] = yaw;
 
             int fwdRef = ControlParameterHandlerViewModel.Instance?.SelectedForwardReferenceIndex ?? 0;
-            if (fwdRef == 0)
+            if (fwdRef <= 0 || fwdRef >= 6)
             {
                 _drivePayload[0] = fb;
                 _drivePayload[1] = lr;
@@ -380,18 +624,18 @@ namespace UStallGUI.ViewModel
                 return _drivePayload;
             }
 
-            // s = +1 for M2 (120° CCW), s = -1 for M4 (120° CW)
-            double s = fwdRef == 1 ? 1.0 : -1.0;
+            double cosA = CosStep[fwdRef];
+            double sinA = SinStep[fwdRef];
 
-            // Exact 120° rotation in SUB_FRAME_CUSTOM horizontal input space (accounts for 1.0 vs 0.866 Fwd/Lat scaling)
+            // Exact 60°-step rotation in SUB_FRAME_CUSTOM horizontal input space (accounts for 1.0 vs 0.866 Fwd/Lat scaling)
             double f = ByteToNorm(fb);
             double l = ByteToNorm(lr);
-            ScaleAndStorePair(-0.5 * f + 0.75 * s * l, -s * f - 0.5 * l, _drivePayload, 0, 1);
+            ScaleAndStorePair(cosA * f + HorzFLStep[fwdRef] * l, HorzLFStep[fwdRef] * f + cosA * l, _drivePayload, 0, 1);
 
-            // Isotropic 120° rotation for Pitch/Roll
+            // Isotropic 60°-step rotation for Pitch/Roll
             double p = ByteToNorm(pitch);
             double r = ByteToNorm(roll);
-            ScaleAndStorePair(-0.5 * p - Sin120 * s * r, Sin120 * s * p - 0.5 * r, _drivePayload, 4, 5);
+            ScaleAndStorePair(cosA * p - sinA * r, sinA * p + cosA * r, _drivePayload, 4, 5);
 
             return _drivePayload;
         }

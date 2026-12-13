@@ -32,14 +32,41 @@ namespace UStallGUI.ViewModel
             }
         }
 
+        private readonly Action<int>? _onSelectedAsForward;
+
         public string DirectionLabel => IsReversed ? "REV (-)" : "FWD (+)";
 
-        public ThrusterConfigItem(int motorIndex, string label, string description)
+        private bool _isForwardReference;
+        public bool IsForwardReference
+        {
+            get => _isForwardReference;
+            set
+            {
+                if (SetProperty(ref _isForwardReference, value))
+                {
+                    OnPropertyChanged(nameof(ForwardReferenceButtonLabel));
+                    if (value)
+                        _onSelectedAsForward?.Invoke(MotorIndex);
+                }
+            }
+        }
+
+        public string ForwardReferenceButtonLabel => IsForwardReference ? "▲ Front" : "Set Front";
+
+        internal void SetForwardReferenceSilent(bool value)
+        {
+            if (SetProperty(ref _isForwardReference, value, nameof(IsForwardReference)))
+                OnPropertyChanged(nameof(ForwardReferenceButtonLabel));
+        }
+
+        public ThrusterConfigItem(int motorIndex, string label, string description, Action<int>? onSelectedAsForward = null, bool isReversed = false)
         {
             MotorIndex = motorIndex;
             Label = label;
             Description = description;
             _selectedPortIndex = motorIndex;
+            _onSelectedAsForward = onSelectedAsForward;
+            _isReversed = isReversed;
         }
     }
 
@@ -66,13 +93,30 @@ namespace UStallGUI.ViewModel
 
         public string[] OutputPortOptions { get; } = { "OUT1", "OUT2", "OUT3", "OUT4", "OUT5", "OUT6" };
 
-        public string[] ForwardReferenceOptions { get; } = { "M6 (0°)", "M2 (120° CCW)", "M4 (120° CW)" };
+        // Indexed by 60° CCW step from M6: 0=M6 (0°), 1=M1 (60°), 2=M2 (120°), 3=M3 (180°), 4=M4 (240°), 5=M5 (300°)
+        private static readonly string[] ForwardReferenceShortNames = { "M6", "M1", "M2", "M3", "M4", "M5" };
 
-        private static readonly string[] ForwardReferenceShortNames = { "M6", "M2", "M4" };
+        private bool _rotateRovOnForwardChange;
+        /// <summary>
+        /// When enabled, switching the FWD reference also physically yaws the ROV (using AHRS feedback)
+        /// so that the newly selected front thruster rotates into the previous front's position.
+        /// </summary>
+        public bool RotateRovOnForwardChange
+        {
+            get => _rotateRovOnForwardChange;
+            set
+            {
+                if (SetProperty(ref _rotateRovOnForwardChange, value) && !value)
+                {
+                    ControllerHandlerViewModel.Instance?.CancelAutoYawRotation("Physical FWD rotation cancelled.");
+                }
+            }
+        }
 
         private volatile int _selectedForwardReferenceIndex;
         /// <summary>
-        /// Active forward reference index: 0 = M6 (0° default), 1 = M2 (120° CCW), 2 = M4 (120° CW).
+        /// Active forward reference index in 60° CCW steps from M6:
+        /// 0 = M6 (0° default), 1 = M1 (60° CCW), 2 = M2 (120° CCW), 3 = M3 (180°), 4 = M4 (120° CW), 5 = M5 (60° CW).
         /// Rotates pilot Forward/Lateral and Pitch/Roll stick inputs live in topside software
         /// without modifying Pixhawk motor ports, directions, or AHRS orientation.
         /// </summary>
@@ -84,55 +128,41 @@ namespace UStallGUI.ViewModel
 
         private void SetForwardReferenceIndex(int index, bool log)
         {
-            int clamped = Math.Clamp(index, 0, 2);
+            int clamped = Math.Clamp(index, 0, 5);
             if (clamped == _selectedForwardReferenceIndex)
                 return;
 
+            int previous = _selectedForwardReferenceIndex;
             _selectedForwardReferenceIndex = clamped;
-            RaiseForwardReferencePropertiesChanged();
+            SyncThrusterForwardFlags();
+            OnPropertyChanged(nameof(SelectedForwardReferenceIndex));
+            OnPropertyChanged(nameof(ActiveForwardReferenceLabel));
 
             if (log)
-                Log($"Switched topside FWD reference to {ForwardReferenceOptions[clamped]}.");
+            {
+                Log($"Switched topside FWD reference to {ForwardReferenceShortNames[clamped]}.");
+
+                if (_rotateRovOnForwardChange)
+                {
+                    // New thruster is (clamped - previous)*60° CCW from previous -> yaw CW by that angle
+                    int stepDiff = ((clamped - previous) % 6 + 6) % 6;
+                    if (stepDiff > 3) stepDiff -= 6;
+                    double deltaYawDeg = stepDiff * 60.0;
+                    ControllerHandlerViewModel.Instance?.RequestAutoYawRotation(deltaYawDeg, ForwardReferenceShortNames[clamped]);
+                }
+            }
         }
 
-        public bool IsForwardM6
+        private void SyncThrusterForwardFlags()
         {
-            get => _selectedForwardReferenceIndex == 0;
-            set { if (value) SelectedForwardReferenceIndex = 0; }
-        }
-
-        public bool IsForwardM2
-        {
-            get => _selectedForwardReferenceIndex == 1;
-            set { if (value) SelectedForwardReferenceIndex = 1; }
-        }
-
-        public bool IsForwardM4
-        {
-            get => _selectedForwardReferenceIndex == 2;
-            set { if (value) SelectedForwardReferenceIndex = 2; }
+            int activeMotorIndex = (_selectedForwardReferenceIndex + 5) % 6;
+            for (int i = 0; i < Thrusters.Count; i++)
+                Thrusters[i].SetForwardReferenceSilent(i == activeMotorIndex);
         }
 
         public string ActiveForwardReferenceLabel => $"▲ FWD: {ForwardReferenceShortNames[_selectedForwardReferenceIndex]}";
 
-        private void RaiseForwardReferencePropertiesChanged()
-        {
-            OnPropertyChanged(nameof(SelectedForwardReferenceIndex));
-            OnPropertyChanged(nameof(IsForwardM6));
-            OnPropertyChanged(nameof(IsForwardM2));
-            OnPropertyChanged(nameof(IsForwardM4));
-            OnPropertyChanged(nameof(ActiveForwardReferenceLabel));
-        }
-
-        public ObservableCollection<ThrusterConfigItem> Thrusters { get; } = new()
-        {
-            new ThrusterConfigItem(0, "M1", "Vertical - Front Left (Roll +0.866, Pitch +0.5, Heave +)"),
-            new ThrusterConfigItem(1, "M2", "Horizontal - Rear Left (Fwd +, Yaw +, Lat -0.5)"),
-            new ThrusterConfigItem(2, "M3", "Vertical - Rear Center (Pitch -1.0, Heave +)"),
-            new ThrusterConfigItem(3, "M4", "Horizontal - Rear Right (Fwd +, Yaw -, Lat +0.5)"),
-            new ThrusterConfigItem(4, "M5", "Vertical - Front Right (Roll -0.866, Pitch +0.5, Heave +)"),
-            new ThrusterConfigItem(5, "M6", "Horizontal - Front Center (Lat +, Yaw +)"),
-        };
+        public ObservableCollection<ThrusterConfigItem> Thrusters { get; }
 
         // --- Per-Axis Gains (0..100%) ---
         private int _gainForward = 100;
@@ -197,6 +227,19 @@ namespace UStallGUI.ViewModel
         {
             Instance = this;
             this.can = can;
+
+            Action<int> onForwardSelected = motorIndex => SelectedForwardReferenceIndex = (motorIndex + 1) % 6;
+            // Match ROV/pixhawk/firmware/default.params (MOT_3_DIRECTION = -1, MOT_6_DIRECTION = -1)
+            Thrusters = new ObservableCollection<ThrusterConfigItem>
+            {
+                new ThrusterConfigItem(0, "M1", "Vertical - Front Left (Roll +0.866, Pitch +0.5, Heave +)", onForwardSelected),
+                new ThrusterConfigItem(1, "M2", "Horizontal - Rear Left (Fwd +, Yaw +, Lat -0.5)", onForwardSelected),
+                new ThrusterConfigItem(2, "M3", "Vertical - Rear Center (Pitch -1.0, Heave +)", onForwardSelected, isReversed: true),
+                new ThrusterConfigItem(3, "M4", "Horizontal - Rear Right (Fwd +, Yaw -, Lat +0.5)", onForwardSelected),
+                new ThrusterConfigItem(4, "M5", "Vertical - Front Right (Roll -0.866, Pitch +0.5, Heave +)", onForwardSelected),
+                new ThrusterConfigItem(5, "M6", "Horizontal - Front Center (Lat +, Yaw +)", onForwardSelected, isReversed: true),
+            };
+            SyncThrusterForwardFlags();
 
             TestMotor = new RelayCommand<object>(p => _ = TestMotorCommandAsync(p), _ => TestMotor_Enabled);
             PullFromPixhawk_Command = new RelayCommand(() => _ = PullFromPixhawkAsync(), () => ConfigSync_Enabled);
